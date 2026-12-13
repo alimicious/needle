@@ -116,21 +116,29 @@ Requires macOS 26 or later and Spotify or Apple Music. Runs on Apple Silicon and
 NOTES_END
 
 # Prove it: a copy of the app in a scratch folder fetches the live release the way installed copies
-# will, checks its signature and installs it over itself. (GitHub can take a few seconds to list it.)
-CHECK=$(mktemp -d)
-ditto "build/$APP_NAME.app" "$CHECK/$APP_NAME.app"
-for attempt in 1 2 3 4 5 6; do
+# will, checks its signature and installs it over itself. GitHub's "latest" feed can keep listing the
+# previous release for a minute or two, so a fresh copy tries again until it installs this version.
+INSTALLED=""
+for attempt in $(seq 1 24); do
+    CHECK=$(mktemp -d)
+    ditto "build/$APP_NAME.app" "$CHECK/$APP_NAME.app"
     "$BIN" --test-update "$FEED" "$CHECK" --pretend-version 0 > "$CHECK/result.txt" 2>&1 || true
-    grep -q "^installed" "$CHECK/result.txt" && break
-    sleep 5
-done
-if ! grep -q "^installed" "$CHECK/result.txt"; then
-    cat "$CHECK/result.txt" >&2
+    INSTALLED=""
+    if grep -q "^installed" "$CHECK/result.txt"; then
+        INSTALLED=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/$APP_NAME.app/Contents/Info.plist")
+    fi
+    [[ "$INSTALLED" == "$VERSION" ]] && { rm -rf "$CHECK"; break; }
+    RESULT=$(cat "$CHECK/result.txt")
     rm -rf "$CHECK"
-    echo "Published, but installed copies couldn't fetch and verify it. Look at the release on GitHub." >&2
+    sleep 10
+done
+if [[ "$INSTALLED" != "$VERSION" ]]; then
+    echo "$RESULT" >&2
+    if [[ -n "$INSTALLED" ]]; then
+        echo "Published, but after 4 minutes GitHub still serves $INSTALLED as the latest release. Look at the release on GitHub." >&2
+    else
+        echo "Published, but installed copies couldn't fetch and verify it. Look at the release on GitHub." >&2
+    fi
     exit 1
 fi
-INSTALLED=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$CHECK/$APP_NAME.app/Contents/Info.plist")
-rm -rf "$CHECK"
-[[ "$INSTALLED" == "$VERSION" ]] || { echo "The live release installed as $INSTALLED, not $VERSION." >&2; exit 1; }
 echo "Published $APP_NAME $VERSION. Installed copies will update to it."
