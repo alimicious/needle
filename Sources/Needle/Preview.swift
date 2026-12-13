@@ -64,6 +64,7 @@ enum Preview {
 
         renderMenuHeader(to: "\(base)-menu.png", track: sunset)
         renderShapes(to: "\(base)-shapes.png")
+        renderEyes(to: "\(base)-eyes.png")
 
         if let icon = AppIcon.render(pixels: 512) {
             try? icon.write(to: URL(fileURLWithPath: "\(base)-icon.png"))
@@ -131,6 +132,35 @@ enum Preview {
         print("wrote \(path)")
     }
 
+    /// The eyes through a blink and a glance, on two shapes, light and dark.
+    @MainActor
+    private static func renderEyes(to path: String) {
+        let looks = [Look(), Look(shut: 0.35), Look(shut: 0.7), Look(shut: 1), Look(shut: 0.5),
+                     Look(glance: 0.5), Look(glance: 1), Look(glance: -1)]
+        let rows: [(IconShape, Bool)] = [(.cog, false), (.square, false), (.cog, true), (.square, true)]
+        let cell: CGFloat = 30, scale = 6
+        let size = NSSize(width: cell * CGFloat(looks.count), height: cell * CGFloat(rows.count))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        for (row, (shape, dark)) in rows.enumerated() {
+            let y = size.height - cell * CGFloat(row + 1)
+            NSColor(white: dark ? 0.12 : 0.9, alpha: 1).setFill()
+            NSRect(x: 0, y: y, width: size.width, height: cell).fill()
+            for (column, look) in looks.enumerated() {
+                let rect = NSRect(x: CGFloat(column) * cell + (cell - shape.slotWidth) / 2, y: y + (cell - 22) / 2, width: shape.slotWidth, height: 22)
+                Ink.drawCog(in: rect, angle: -0.35, playing: true, ink: dark ? .white : .black, pressed: false, shape: shape, look: look)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        print("wrote \(path)")
+    }
+
     /// Every icon shape at menu bar size, paused and playing (turned a little), light and dark.
     @MainActor
     private static func renderShapes(to path: String) {
@@ -150,7 +180,7 @@ enum Preview {
             NSColor(white: dark ? 0.12 : 0.9, alpha: 1).setFill()
             NSRect(x: 0, y: y, width: size.width, height: cell).fill()
             for (column, shape) in shapes.enumerated() {
-                let rect = NSRect(x: CGFloat(column) * cell + (cell - Ink.iconWidth) / 2, y: y + (cell - 22) / 2, width: Ink.iconWidth, height: 22)
+                let rect = NSRect(x: CGFloat(column) * cell + (cell - shape.slotWidth) / 2, y: y + (cell - 22) / 2, width: shape.slotWidth, height: 22)
                 Ink.drawCog(in: rect, angle: playing ? -0.35 : 0, playing: playing, ink: dark ? .white : .black, pressed: false, shape: shape)
             }
         }
@@ -175,7 +205,7 @@ enum Preview {
         let right = rect.maxX - clockSize.width - 22
         let strip = MenuBarStrip(player: player, clock: cog)
         strip.appearance = appearance
-        strip.frame = NSRect(x: 0, y: 0, width: Ink.iconWidth, height: rect.height)
+        strip.frame = NSRect(x: 0, y: 0, width: player.iconShape.slotWidth, height: rect.height)
         strip.settleForRender(tickerOffset: ticker)
         strip.pillShowing = reveal > 0
         draw(at: NSPoint(x: right - strip.restingLength, y: rect.minY)) { strip.drawForRender() }
@@ -186,7 +216,7 @@ enum Preview {
         pill.frame = NSRect(x: 0, y: 0, width: PillView.fullWidth, height: rect.height)
         pill.settle(reveal: reveal, scrubbing: scrub, showingVolume: volume)
         pill.drawUnder = { icon, ink, fade in strip.drawTicker(beside: icon, ink: ink, fade: fade) }
-        let origin = NSPoint(x: right - PillView.fullWidth, y: rect.minY)
+        let origin = NSPoint(x: right + PillView.overhang(for: player.iconShape) - PillView.fullWidth, y: rect.minY)
         draw(at: origin) { pill.drawUnderForRender() }
         // Stand-in for the glass, which can't be drawn offscreen.
         let glass = pill.pillRect.offsetBy(dx: origin.x, dy: origin.y)

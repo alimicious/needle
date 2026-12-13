@@ -19,7 +19,7 @@ final class StatusController: NSObject {
     private var menuOpen = false
     /// True while the pill is coming out or out: the item is as wide as the pill.
     private var makingRoom = false
-    private let item = NSStatusBar.system.statusItem(withLength: Ink.iconWidth)
+    private let item = NSStatusBar.system.statusItem(withLength: Ink.capWidth)
     private var subscriptions: Set<AnyCancellable> = []
 
     init(player: Player) {
@@ -47,7 +47,7 @@ final class StatusController: NSObject {
             guard let button = self?.item.button, let window = button.window else { return nil }
             return (window.convertToScreen(button.convert(button.bounds, to: nil)), button.effectiveAppearance)
         }
-        pill.restingWidth = { [weak self] in self?.strip.restingLength ?? Ink.iconWidth }
+        pill.restingWidth = { [weak self] in self?.strip.restingLength ?? Ink.capWidth }
         pill.onOpenChanged = { [weak self] open in
             guard let self else { return }
             self.strip.pillShowing = open
@@ -108,7 +108,8 @@ final class StatusController: NSObject {
     /// doesn't stop it). So anything the item draws jumps right and slides back. Widening as soon
     /// as the pill asked did that whenever a second hover event came before the hand-over.
     private func updateLength() {
-        let length = makingRoom && readyForRoom ? max(strip.restingLength, PillView.fullWidth) : strip.restingLength
+        let room = PillView.fullWidth - PillView.overhang(for: player.iconShape)
+        let length = makingRoom && readyForRoom ? max(strip.restingLength, room) : strip.restingLength
         guard item.length != length else { return }
         lengthChanged?(item.length, length, !strip.pillShowing)
         item.length = length
@@ -122,7 +123,9 @@ final class StatusController: NSObject {
 
     private func playerChanged() {
         let playing = player.isPlaying && player.status == .ready
-        clock.setRunning(playing && player.spinIcon && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        clock.setRunning(playing && player.spinIcon && !reduceMotion)
+        clock.lively = player.blinks && !reduceMotion
         strip.playerChanged()
         pill.view.playerChanged()
         hotKeys.setEnabled(player.shortcuts)
@@ -241,6 +244,7 @@ final class StatusController: NSObject {
         toggle(in: menu, "Show Song in Menu Bar", #selector(toggleTitle), on: player.titleInMenuBar)
         toggle(in: menu, "Show New Songs", #selector(toggleAnnounce), on: player.announceSongs)
         toggle(in: menu, "Spin Icon While Playing", #selector(toggleSpin), on: player.spinIcon)
+        toggle(in: menu, "Blink Now and Then", #selector(toggleBlinks), on: player.blinks)
         let shapes = NSMenuItem(title: "Icon Shape", action: nil, keyEquivalent: "")
         shapes.submenu = shapeMenu()
         menu.addItem(shapes)
@@ -362,6 +366,7 @@ final class StatusController: NSObject {
     }
     @objc private func toggleTitle() { player.titleInMenuBar.toggle() }
     @objc private func toggleSpin() { player.spinIcon.toggle() }
+    @objc private func toggleBlinks() { player.blinks.toggle() }
     @objc private func pickShape(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let shape = IconShape(rawValue: raw) { player.iconShape = shape }
     }
@@ -498,6 +503,7 @@ final class StatusController: NSObject {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
             report("item at rest: \(describe(itemRect())) length \(item.length)")
+            report("icon: \(player.iconShape.rawValue) ink \(player.iconShape.inkWidth) slot \(player.iconShape.slotWidth) pill reaches \(PillView.overhang(for: player.iconShape)) past the item")
             report("a click on the icon lands on: \(strip.iconHitDescription())")
             report("source: \(player.source.rawValue) (\(player.sourceChoice.rawValue)) status: \(player.status) playing: \(player.isPlaying) spinning: \(clock.running)")
             report("volume: \(player.volume.map(String.init) ?? "unknown") shuffle: \(player.shuffle) repeat: \(player.repeating) link: \(player.songLink?.absoluteString ?? "none") shortcuts: \(hotKeys.enabled)")

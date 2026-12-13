@@ -93,7 +93,9 @@ final class PillController {
 
     private func place(height: CGFloat, y: CGFloat) {
         guard let right = pinnedRight else { return }
-        let frame = NSRect(x: right - PillView.fullWidth, y: y, width: PillView.fullWidth, height: height)
+        // The round end is centred on the icon, so it reaches a little past the item's right edge.
+        let end = right + PillView.overhang(for: view.player.iconShape)
+        let frame = NSRect(x: end - PillView.fullWidth, y: y, width: PillView.fullWidth, height: height)
         if panel.frame != frame { panel.setFrame(frame, display: panel.isVisible) }
     }
 
@@ -192,7 +194,9 @@ final class PillView: NSView {
     private static let timeGap: CGFloat = 7
     private static let waveWidth: CGFloat = 132
     private static let iconGap: CGFloat = 3
-    static var fullWidth: CGFloat { edgePadding + timeWidth + timeGap + waveWidth + iconGap + Ink.iconWidth }
+    static var fullWidth: CGFloat { edgePadding + timeWidth + timeGap + waveWidth + iconGap + Ink.capWidth }
+    /// How far the pill's round end reaches past the menu bar item's right edge.
+    static func overhang(for shape: IconShape) -> CGFloat { (Ink.capWidth - shape.slotWidth) / 2 }
 
     // The wave, sized for the menu bar.
     private let amplitude: CGFloat = 2.3
@@ -366,7 +370,7 @@ final class PillView: NSView {
     var pillRect: NSRect {
         let height = min(bounds.height - 2, 22)
         let grown = min(max(reveal, 0), 1)
-        let width = Ink.iconWidth + grown * (bounds.width - Ink.iconWidth)
+        let width = Ink.capWidth + grown * (bounds.width - Ink.capWidth)
         return NSRect(x: bounds.maxX - width, y: (bounds.height - height) / 2, width: width, height: height)
     }
 
@@ -380,12 +384,17 @@ final class PillView: NSView {
     }
 
     private var iconRect: NSRect {
-        NSRect(x: bounds.maxX - Ink.iconWidth, y: 0, width: Ink.iconWidth, height: bounds.height)
+        NSRect(x: bounds.maxX - Ink.capWidth, y: 0, width: Ink.capWidth, height: bounds.height)
+    }
+
+    /// Where the menu bar item has the icon: the same centre, its narrower slot.
+    private var itemIconRect: NSRect {
+        iconRect.insetBy(dx: Self.overhang(for: player.iconShape), dy: 0)
     }
 
     /// While the pill grows, the time and line sit pushed right, under the cog, and slide out with it.
     private var contentSlide: CGFloat {
-        (1 - min(max(reveal, 0), 1)) * (bounds.width - Ink.iconWidth - Self.iconGap - Self.edgePadding)
+        (1 - min(max(reveal, 0), 1)) * (bounds.width - Ink.capWidth - Self.iconGap - Self.edgePadding)
     }
 
     private var waveRect: NSRect {
@@ -556,7 +565,7 @@ final class PillView: NSView {
     private func drawUnderContent() {
         underFade = tickerFade
         guard underFade > 0.01 else { return }
-        drawUnder?(iconRect, Ink.solid(effectiveAppearance), underFade)
+        drawUnder?(itemIconRect, Ink.solid(effectiveAppearance), underFade)
     }
 
     private func drawContent() {
@@ -576,7 +585,8 @@ final class PillView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
 
-        Ink.drawCog(in: iconRect, angle: cogAngle, playing: playingNow, ink: ink, pressed: iconPressed, shape: player.iconShape)
+        Ink.drawCog(in: iconRect, angle: cogAngle, playing: playingNow, ink: ink, pressed: iconPressed, shape: player.iconShape,
+                    look: clock.look())
     }
 
     private func drawTime(ink: NSColor, alpha: CGFloat, now: Date) {

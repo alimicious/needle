@@ -31,14 +31,24 @@ final class MenuBarStrip: NSView {
     private var link: CADisplayLink?
 
     // The ticker.
-    /// Between the ticker and the cog, and before the ticker (the cog has 3 pt of its own), so the
-    /// song reads as part of the cog and sits a normal menu bar gap from the icon to its left.
-    private let tickerGap: CGFloat = 3
+    /// From the ticker to the icon's outline, about as close as the text beside other menu bar
+    /// icons, so the song reads as part of the icon; and before the ticker, so it sits a normal
+    /// menu bar gap from the icon to its left.
+    private let textToIcon: CGFloat = 4.5
     private let leadingPad: CGFloat = 3
+    /// The icon's slot, and the gap between it and the ticker (the slot's own sliver of padding
+    /// counts towards `textToIcon`).
+    private var iconWidth: CGFloat { player.iconShape.slotWidth }
+    private var tickerGap: CGFloat { textToIcon - (iconWidth - player.iconShape.inkWidth) / 2 }
     /// The ticker's widest. Longer songs show their start, fading out by the cog, and scroll
     /// through once when they begin.
     private let tickerMaxWidth: CGFloat = 120
+    /// How far the text fades at the slot's edges. The edge by the cog is short: a long fade there
+    /// read as a wide gap before the cog, since most songs run past the slot.
     private let fadeWidth: CGFloat = 8
+    private let cogSideFade: CGFloat = 6
+    /// Where that fade has fully gone: this far short of the cog's outline.
+    private let cogClearance: CGFloat = 2
     /// Scrolling speed, in points a second.
     private let tickerSpeed = 30.0
     /// The song the ticker last started a pass for, and when.
@@ -51,7 +61,7 @@ final class MenuBarStrip: NSView {
     init(player: Player, clock: CogClock) {
         self.player = player
         self.clock = clock
-        super.init(frame: NSRect(x: 0, y: 0, width: Ink.iconWidth, height: 22))
+        super.init(frame: NSRect(x: 0, y: 0, width: Ink.capWidth, height: 22))
         autoresizingMask = [.width, .height]
         canvas.frame = bounds
         canvas.autoresizingMask = [.width, .height]
@@ -80,8 +90,10 @@ final class MenuBarStrip: NSView {
     private var slotWidth: CGFloat { min(tickerTextWidth, tickerMaxWidth) }
 
     var restingLength: CGFloat {
-        guard tickerShown, tickerTextWidth > 0 else { return Ink.iconWidth }
-        return Ink.iconWidth + tickerGap + slotWidth + leadingPad
+        guard tickerShown, tickerTextWidth > 0 else { return iconWidth }
+        // Whole points, so the item's window and the pill's line up exactly (any fraction goes to the
+        // leading pad, as everything sits from the right).
+        return ceil(iconWidth + tickerGap + slotWidth + leadingPad)
     }
 
     func playerChanged() {
@@ -102,13 +114,16 @@ final class MenuBarStrip: NSView {
     /// Redraws only while something moves: the cog at 30 frames a second, which is plenty for it,
     /// and the ticker at 60 while it scrolls, so the text glides.
     private func updateLink() {
-        let scrolling = tickerState(at: CACurrentMediaTime()).moving
-        guard !pillShowing, clock.running || scrolling else {
+        let now = CACurrentMediaTime()
+        let scrolling = tickerState(at: now).moving
+        let blinking = playingNow && clock.eyesMoving(at: now)
+        wakeForEyes()
+        guard !pillShowing, clock.running || scrolling || blinking else {
             link?.invalidate()
             link = nil
             return
         }
-        let rate = scrolling
+        let rate = scrolling || blinking
             ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             : CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         if let link {
@@ -124,6 +139,27 @@ final class MenuBarStrip: NSView {
     @objc private func tick() {
         canvas.needsDisplay = true
         updateLink()
+    }
+
+    /// With the cog still (spinning switched off), nothing draws between blinks, so a timer wakes
+    /// the item for the next one.
+    private var eyeWake: Timer?
+    private func wakeForEyes() {
+        guard playingNow, !pillShowing, clock.lively else {
+            eyeWake?.invalidate()
+            eyeWake = nil
+            return
+        }
+        let due = clock.nextEyeMovement
+        guard due.isFinite, eyeWake == nil else { return }
+        let timer = Timer(timeInterval: max(due - CACurrentMediaTime(), 0.05), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.eyeWake = nil
+                self?.updateLink()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        eyeWake = timer
     }
 
     // MARK: Ticker
@@ -171,7 +207,12 @@ final class MenuBarStrip: NSView {
         let state = tickerState(at: CACurrentMediaTime())
         let alpha = state.alpha * pillFade
         guard alpha > 0.01, let context = NSGraphicsContext.current?.cgContext else { return }
-        let slot = NSRect(x: icon.minX - tickerGap - slotWidth, y: icon.minY, width: slotWidth, height: icon.height)
+        var slot = NSRect(x: icon.minX - tickerGap - slotWidth, y: icon.minY, width: slotWidth, height: icon.height)
+        let overflow = tickerTextWidth - slot.width
+        // A song that runs past the slot fades out right up to the cog's own edge, so its last solid
+        // letters keep the same small gap a song that fits has. (Scrolled to its end, it stops at the
+        // slot's real edge, where the fade has gone.)
+        if overflow > 0.5 { slot.size.width += textToIcon - cogClearance }
         let text = NSMutableAttributedString(string: track.title, attributes: [
             .font: Ink.titleFont, .foregroundColor: ink.withAlphaComponent(alpha),
         ])
@@ -181,9 +222,8 @@ final class MenuBarStrip: NSView {
             ]))
         }
         context.saveGState()
-        let overflow = tickerTextWidth - slot.width
         if overflow > 0.5 {
-            let left = min(state.offset / fadeWidth, 1), right = min((overflow - state.offset) / fadeWidth, 1)
+            let left = min(state.offset / fadeWidth, 1), right = min((overflow - state.offset) / cogSideFade, 1)
             if let mask = fadeMask(width: slot.width, left: left, right: right) {
                 context.clip(to: slot, mask: mask)
             }
@@ -201,12 +241,12 @@ final class MenuBarStrip: NSView {
     /// how strongly each edge fades (0 to 1), so a fade eases in as the text starts to move.
     private func fadeMask(width: CGFloat, left: CGFloat, right: CGFloat) -> CGImage? {
         let pixels = max(Int(ceil(width * 2)), 2)
-        let fade = fadeWidth * 2
+        let leftFade = fadeWidth * 2, rightFade = cogSideFade * 2
         var bytes = [UInt8](repeating: 255, count: pixels)
         for i in 0..<pixels {
             let x = CGFloat(i) + 0.5
-            let fromLeft = 1 - left * (1 - min(x / fade, 1))
-            let fromRight = 1 - right * (1 - min((CGFloat(pixels) - x) / fade, 1))
+            let fromLeft = 1 - left * (1 - min(x / leftFade, 1))
+            let fromRight = 1 - right * (1 - min((CGFloat(pixels) - x) / rightFade, 1))
             bytes[i] = UInt8((max(0, min(1, fromLeft, fromRight)) * 255).rounded())
         }
         guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
@@ -271,7 +311,7 @@ final class MenuBarStrip: NSView {
     // MARK: Drawing
 
     private var iconRect: NSRect {
-        NSRect(x: bounds.maxX - Ink.iconWidth, y: 0, width: Ink.iconWidth, height: bounds.height)
+        NSRect(x: bounds.maxX - iconWidth, y: 0, width: iconWidth, height: bounds.height)
     }
 
     private func drawContent() {
@@ -281,7 +321,8 @@ final class MenuBarStrip: NSView {
         // Dimmed until Needle can talk to the music app.
         let connected = player.status == .ready || player.status == .idle
         Ink.drawCog(in: iconRect, angle: clock.angle(), playing: playingNow,
-                    ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed, shape: player.iconShape)
+                    ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed, shape: player.iconShape,
+                    look: clock.look())
     }
 
     /// What a click at the middle of the icon would land on, for the self-test.

@@ -54,6 +54,10 @@ final class Player: ObservableObject {
     @Published var spinIcon: Bool {
         didSet { save(spinIcon, Prefs.spinIcon) }
     }
+    /// The pause marks blink now and then, and glance aside.
+    @Published var blinks: Bool {
+        didSet { save(blinks, Prefs.blinks) }
+    }
     /// The menu bar icon's outline (Settings › Icon Shape).
     @Published var iconShape: IconShape {
         didSet { save(iconShape.rawValue, Prefs.iconShape) }
@@ -111,6 +115,7 @@ final class Player: ObservableObject {
     enum Prefs {
         static let titleInMenuBar = "titleInMenuBar"
         static let spinIcon = "spinIcon"
+        static let blinks = "blinks"
         static let albumColour = "albumColour"
         static let iconShape = "iconShape"
         static let announceSongs = "announceSongs"
@@ -123,11 +128,12 @@ final class Player: ObservableObject {
         isPreview = false
         let defaults = UserDefaults.standard
         defaults.register(defaults: [
-            Prefs.titleInMenuBar: true, Prefs.spinIcon: true, Prefs.albumColour: false,
+            Prefs.titleInMenuBar: true, Prefs.spinIcon: true, Prefs.blinks: true, Prefs.albumColour: false,
             Prefs.announceSongs: false, Prefs.shortcuts: true,
         ])
         titleInMenuBar = defaults.bool(forKey: Prefs.titleInMenuBar)
         spinIcon = defaults.bool(forKey: Prefs.spinIcon)
+        blinks = defaults.bool(forKey: Prefs.blinks)
         albumColour = defaults.bool(forKey: Prefs.albumColour)
         announceSongs = defaults.bool(forKey: Prefs.announceSongs)
         shortcuts = defaults.bool(forKey: Prefs.shortcuts)
@@ -146,6 +152,7 @@ final class Player: ObservableObject {
         isPreview = true
         titleInMenuBar = false
         spinIcon = true
+        blinks = false
         albumColour = false
         announceSongs = false
         shortcuts = false

@@ -61,6 +61,23 @@ enum IconShape: String, CaseIterable {
         }
     }
 
+    /// The outline's widest while it turns, stroke included. Measured once per shape.
+    var inkWidth: CGFloat {
+        if let known = Self.inkWidths[self] { return known }
+        let widest = (0..<48).map { path(center: .zero, rotation: Double($0) / 48 * 2 * .pi).bounds.width }.max() ?? 16
+        let width = widest + Ink.iconLineWidth
+        Self.inkWidths[self] = width
+        return width
+    }
+    private static var inkWidths: [IconShape: CGFloat] = [:]
+
+    /// The icon's slot in the status item: just room for the outline (a hair of antialiasing aside).
+    /// The icons either side hold their glyphs with no padding of their own, so any here showed as
+    /// a wider gap after the icon. Even and whole, so the pill's 22 pt round end reaches a whole
+    /// number of points past the item: windows sit on whole points, and a fraction put the pill's
+    /// icon out of line with the item's.
+    var slotWidth: CGFloat { 2 * ((inkWidth - 0.25) / 2).rounded(.up) }
+
     /// The outline around `center`, turned `rotation` radians anticlockwise.
     func path(center: CGPoint, rotation: Double = 0) -> NSBezierPath {
         switch self {
