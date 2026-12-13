@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-/// Which app Needle follows (Settings › Player).
+/// Which app Needle follows (the Music app tile in Settings).
 enum SourceChoice: String, CaseIterable {
     case automatic
     case spotify
@@ -58,7 +58,7 @@ final class Player: ObservableObject {
     @Published var blinks: Bool {
         didSet { save(blinks, Prefs.blinks) }
     }
-    /// The menu bar icon's outline (Settings › Icon Shape).
+    /// The menu bar icon's outline (the Icon tile in Settings).
     @Published var iconShape: IconShape {
         didSet { save(iconShape.rawValue, Prefs.iconShape) }
     }

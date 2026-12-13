@@ -1,6 +1,6 @@
 #!/bin/bash
 # Publishes a new version of Needle. Installed copies find it within a few hours (or straight away
-# with Check for Updates…) and update themselves.
+# with Check in Settings) and update themselves.
 #
 #   ./release.sh 0.2.0                       bump VERSION to 0.2.0, commit, build, publish
 #   ./release.sh 0.2.0 --notes "Fixed …"     the same, with your own release notes
@@ -110,7 +110,7 @@ $NOTES
 3. macOS will say it can't verify the app, because it isn't notarized by Apple. Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
 4. Play something in Spotify or Apple Music, right-click the cog in your menu bar and choose **Connect to Spotify…** (or **Connect to Apple Music…**), then click **OK** when macOS asks.
 
-Already have Needle? It updates itself: within a few hours, or straight away with right-click → Settings → **Check for Updates…**
+Already have Needle? It updates itself: within a few hours, or straight away with right-click → **Settings…** → **Check**.
 
 Requires macOS 26 or later and Spotify or Apple Music. Runs on Apple Silicon and Intel Macs. Needle controls Spotify or the Music app on your Mac, loads album art from Spotify (Apple Music's comes from the song itself), and checks GitHub for updates. It collects nothing.
 NOTES_END

@@ -44,7 +44,7 @@ enum Glyph {
     }
 }
 
-/// The shapes the menu bar icon can take (Settings › Icon Shape). Each is an outline about 16 pt
+/// The shapes the menu bar icon can take (the Icon tile in Settings). Each is an outline about 16 pt
 /// across with room inside for the play and pause marks, and each turns with the music.
 enum IconShape: String, CaseIterable {
     case cog, circle, square, star, flower, clover, sunburst

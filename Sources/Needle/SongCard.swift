@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// A small glass card that drops in under the menu bar when a new song starts (Settings › Show New
-/// Songs), or on ⌃⌥⇧N: the cover, the title and the artist. It stays about three seconds, longer while
+/// A small glass card that drops in under the menu bar when a new song starts (the New songs tile in
+/// Settings), or on ⌃⌥⇧N: the cover, the title and the artist. It stays about three seconds, longer while
 /// the pointer is on it, and a click on it brings the music app forward.
 @MainActor
 final class SongCard: NSObject {
