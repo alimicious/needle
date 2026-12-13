@@ -546,7 +546,7 @@ final class PillView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
 
-        Ink.drawCog(in: iconRect, angle: cogAngle, playing: playingNow, ink: ink, pressed: iconPressed)
+        Ink.drawCog(in: iconRect, angle: cogAngle, playing: playingNow, ink: ink, pressed: iconPressed, shape: player.iconShape)
     }
 
     private func drawTime(ink: NSColor, alpha: CGFloat, now: Date) {

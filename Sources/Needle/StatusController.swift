@@ -154,6 +154,9 @@ final class StatusController: NSObject {
         menu.autoenablesItems = false
         toggle(in: menu, "Show Song in Menu Bar", #selector(toggleTitle), on: player.titleInMenuBar)
         toggle(in: menu, "Spin Icon While Playing", #selector(toggleSpin), on: player.spinIcon)
+        let shapes = NSMenuItem(title: "Icon Shape", action: nil, keyEquivalent: "")
+        shapes.submenu = shapeMenu()
+        menu.addItem(shapes)
         toggle(in: menu, "Colour Line from Album Art", #selector(toggleColour), on: player.albumColour)
         toggle(in: menu, "Launch at Login", #selector(toggleLaunchAtLogin), on: player.launchesAtLogin)
         toggle(in: menu, "Update Automatically", #selector(toggleAutomaticUpdates), on: updates.automatic)
@@ -193,6 +196,19 @@ final class StatusController: NSObject {
         return menu
     }
 
+    /// One entry per shape, each with its outline, the current one ticked.
+    private func shapeMenu() -> NSMenu {
+        let menu = NSMenu()
+        for shape in IconShape.allCases {
+            let entry = menu.addItem(withTitle: shape.title, action: #selector(pickShape(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = shape.rawValue
+            entry.image = MenuIcon.shape(shape)
+            entry.state = shape == player.iconShape ? .on : .off
+        }
+        return menu
+    }
+
     private func add(to menu: NSMenu, _ title: String, _ action: Selector, symbol: String? = nil, enabled: Bool = true) {
         let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
         entry.target = self
@@ -214,6 +230,9 @@ final class StatusController: NSObject {
     @objc private func showSpotify() { player.openSpotify() }
     @objc private func toggleTitle() { player.titleInMenuBar.toggle() }
     @objc private func toggleSpin() { player.spinIcon.toggle() }
+    @objc private func pickShape(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let shape = IconShape(rawValue: raw) { player.iconShape = shape }
+    }
     @objc private func toggleColour() { player.albumColour.toggle() }
     @objc private func toggleLaunchAtLogin() { player.toggleLaunchAtLogin() }
     @objc private func toggleAutomaticUpdates() { updates.automatic.toggle() }

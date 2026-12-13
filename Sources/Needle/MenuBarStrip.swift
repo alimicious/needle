@@ -279,7 +279,7 @@ final class MenuBarStrip: NSView {
         // Dimmed until Needle can talk to Spotify.
         let connected = player.status == .ready || player.status == .idle
         Ink.drawCog(in: iconRect, angle: clock.angle(), playing: playingNow,
-                    ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed)
+                    ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed, shape: player.iconShape)
     }
 
     /// What a click at the middle of the icon would land on, for the self-test.

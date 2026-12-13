@@ -32,6 +32,10 @@ final class Player: ObservableObject {
     @Published var spinIcon: Bool {
         didSet { if !isPreview { UserDefaults.standard.set(spinIcon, forKey: Prefs.spinIcon) } }
     }
+    /// The menu bar icon's outline (Settings › Icon Shape).
+    @Published var iconShape: IconShape {
+        didSet { if !isPreview { UserDefaults.standard.set(iconShape.rawValue, forKey: Prefs.iconShape) } }
+    }
     /// The wave takes the album art's colour; off, it matches the menu bar's text.
     @Published var albumColour: Bool {
         didSet { if !isPreview { UserDefaults.standard.set(albumColour, forKey: Prefs.albumColour) } }
@@ -50,6 +54,7 @@ final class Player: ObservableObject {
         static let titleInMenuBar = "titleInMenuBar"
         static let spinIcon = "spinIcon"
         static let albumColour = "albumColour"
+        static let iconShape = "iconShape"
     }
 
     init() {
@@ -58,16 +63,18 @@ final class Player: ObservableObject {
         titleInMenuBar = UserDefaults.standard.bool(forKey: Prefs.titleInMenuBar)
         spinIcon = UserDefaults.standard.bool(forKey: Prefs.spinIcon)
         albumColour = UserDefaults.standard.bool(forKey: Prefs.albumColour)
+        iconShape = UserDefaults.standard.string(forKey: Prefs.iconShape).flatMap(IconShape.init(rawValue:)) ?? .cog
         startObserving()
         checkPermissionQuietly()
     }
 
     /// A fixed state for `--render`; it never talks to Spotify.
-    init(preview status: Status, track: Track?, playing: Bool, position: Double, artwork: NSImage?) {
+    init(preview status: Status, track: Track?, playing: Bool, position: Double, artwork: NSImage?, shape: IconShape = .cog) {
         isPreview = true
         titleInMenuBar = false
         spinIcon = true
         albumColour = false
+        iconShape = shape
         self.status = status
         self.track = track
         self.isPlaying = playing
@@ -330,7 +337,9 @@ final class Player: ObservableObject {
             return
         }
         artworkTask = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data, let image = NSImage(data: data) else { return }
+            guard let data, let cover = NSImage(data: data) else { return }
+            // Letterbox bands baked into a cover would show as bars in the menu's square.
+            let image = Artwork.trimmingBands(cover)
             let palette = Palette.from(image)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

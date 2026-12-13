@@ -16,6 +16,20 @@ enum Glyph {
         return path
     }
 
+    /// A closed outline traced from a radius for every angle (radians, anticlockwise from the right).
+    static func polar(center: CGPoint, steps: Int = 360, radius: (Double) -> Double) -> NSBezierPath {
+        let path = NSBezierPath()
+        for step in 0...steps {
+            let theta = Double(step) / Double(steps) * 2 * .pi
+            let r = radius(theta)
+            let point = CGPoint(x: center.x + CGFloat(r * cos(theta)), y: center.y + CGFloat(r * sin(theta)))
+            step == 0 ? path.move(to: point) : path.line(to: point)
+        }
+        path.close()
+        path.lineJoinStyle = .round
+        return path
+    }
+
     /// A play triangle with rounded corners, its visual centre at `center`.
     static func play(center: CGPoint, size: CGFloat) -> NSBezierPath {
         let h = size, w = size * 0.92
@@ -30,34 +44,74 @@ enum Glyph {
     }
 }
 
-enum MenuIcon {
-    private static var cache: [Bool: NSImage] = [:]
+/// The shapes the menu bar icon can take (Settings › Icon Shape). Each is an outline about 16 pt
+/// across with room inside for the play and pause marks, and each turns with the music.
+enum IconShape: String, CaseIterable {
+    case cog, circle, square, star, flower, clover, sunburst
 
-    /// The menu bar glyph: a cookie outline holding play or pause. A template, so it tints like the
-    /// system's own icons.
-    static func glyph(playing: Bool) -> NSImage {
-        if let cached = cache[playing] { return cached }
-        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-            NSColor.black.set()
-            let center = CGPoint(x: rect.midX, y: rect.midY)
-            let outline = Glyph.cookie(center: center, radius: 8, lobes: 8, depth: 0.16)
-            outline.lineWidth = 1.5
-            outline.stroke()
-            if playing {
-                for dx in [-2.0, 2.0] {
-                    NSBezierPath(roundedRect: NSRect(x: center.x + dx - 1, y: center.y - 3.25, width: 2, height: 6.5),
-                                 xRadius: 1, yRadius: 1).fill()
-                }
-            } else {
-                let triangle = Glyph.play(center: CGPoint(x: center.x + 0.4, y: center.y), size: 6.5)
-                triangle.lineWidth = 1
-                triangle.fill()
-                triangle.stroke()
+    var title: String {
+        switch self {
+        case .cog: "Cog"
+        case .circle: "Circle"
+        case .square: "Square"
+        case .star: "Star"
+        case .flower: "Flower"
+        case .clover: "Clover"
+        case .sunburst: "Sunburst"
+        }
+    }
+
+    /// The outline around `center`, turned `rotation` radians anticlockwise.
+    func path(center: CGPoint, rotation: Double = 0) -> NSBezierPath {
+        switch self {
+        case .cog:
+            return Glyph.cookie(center: center, radius: 8, lobes: 8, depth: 0.16, rotation: rotation)
+        case .circle:
+            return NSBezierPath(ovalIn: NSRect(x: center.x - 7.6, y: center.y - 7.6, width: 15.2, height: 15.2))
+        case .square:
+            // A rounded square, a little smaller than the cog so it weighs the same.
+            let path = NSBezierPath(roundedRect: NSRect(x: -7, y: -7, width: 14, height: 14), xRadius: 4.2, yRadius: 4.2)
+            let turn = AffineTransform(rotationByRadians: CGFloat(rotation))
+            path.transform(using: turn)
+            path.transform(using: AffineTransform(translationByX: center.x, byY: center.y))
+            return path
+        case .star:
+            // Five soft points (one straight up at rest), full enough for the marks inside.
+            return Glyph.polar(center: center) { theta in
+                let wave = (1 + cos(5 * (theta - rotation - .pi / 2))) / 2
+                return 5.9 + 3.0 * pow(wave, 1.6)
             }
+        case .flower:
+            return Glyph.cookie(center: center, radius: 8.3, lobes: 6, depth: 0.3, rotation: rotation)
+        case .clover:
+            // Four round leaves meeting in pinched creases.
+            return Glyph.polar(center: center) { theta in
+                5.8 + 2.8 * pow(abs(cos(2 * (theta - rotation))), 0.55)
+            }
+        case .sunburst:
+            return Glyph.polar(center: center) { theta in
+                let wave = (1 + cos(12 * (theta - rotation))) / 2
+                return 6.5 + 2.1 * pow(wave, 2.2)
+            }
+        }
+    }
+}
+
+enum MenuIcon {
+    private static var cache: [IconShape: NSImage] = [:]
+
+    /// A shape for the Icon Shape menu: its outline, as a template so it tints like menu text.
+    static func shape(_ shape: IconShape) -> NSImage {
+        if let cached = cache[shape] { return cached }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            NSColor.black.setStroke()
+            let outline = shape.path(center: CGPoint(x: rect.midX, y: rect.midY))
+            outline.lineWidth = 1.4
+            outline.stroke()
             return true
         }
         image.isTemplate = true
-        cache[playing] = image
+        cache[shape] = image
         return image
     }
 }

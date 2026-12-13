@@ -25,6 +25,8 @@ enum Preview {
             (playing(), 0.3, 1.5, nil, 0),
             (playing(), 1, 4.4, nil, 0),
             (playing(), 1, 4.4, 0.68, 0),
+            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .star), 1, 0.3, nil, 0),
+            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .square), 0, 0.3, nil, 0),
             (Player(preview: .ready, track: night, playing: false, position: 141, artwork: art(.ocean)), 0, 0, nil, 0),
             (Player(preview: .needsPermission, track: nil, playing: false, position: 0, artwork: nil), 0, 0, nil, 0),
         ]
@@ -58,9 +60,82 @@ enum Preview {
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
         print("wrote \(out)")
 
+        renderMenuHeader(to: "\(base)-menu.png", track: sunset)
+        renderShapes(to: "\(base)-shapes.png")
+
         if let icon = AppIcon.render(pixels: 512) {
             try? icon.write(to: URL(fileURLWithPath: "\(base)-icon.png"))
         }
+    }
+
+    /// The top of the right-click menu, light and dark, drawn by AppKit the way the menu draws it:
+    /// once with a plain cover, once with a film still in letterbox bands, trimmed as the app trims it.
+    @MainActor
+    private static func renderMenuHeader(to path: String, track: Track) {
+        let scale = 3
+        var tiles: [(NSBitmapImageRep, Bool)] = []
+        for cover in [art(.sunset), Artwork.trimmingBands(art(.film))] {
+            let player = Player(preview: .ready, track: track, playing: true, position: 83, artwork: cover)
+            for dark in [false, true] {
+                let host = NSHostingView(rootView: MenuHeader(player: player).environment(\.colorScheme, dark ? .dark : .light))
+                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                host.frame = NSRect(origin: .zero, size: host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                guard let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * scale, pixelsHigh: Int(host.bounds.height) * scale,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+                rep.size = host.bounds.size
+                host.appearance?.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
+                tiles.append((rep, dark))
+            }
+        }
+        guard let first = tiles.first?.0 else { return }
+        let tile = first.size
+        guard let sheet = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(tile.width) * scale, pixelsHigh: Int(tile.height) * tiles.count * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        sheet.size = NSSize(width: tile.width, height: tile.height * CGFloat(tiles.count))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: sheet)
+        for (i, (rep, dark)) in tiles.enumerated() {
+            let rect = NSRect(x: 0, y: sheet.size.height - tile.height * CGFloat(i + 1), width: tile.width, height: tile.height)
+            NSColor(white: dark ? 0.17 : 0.93, alpha: 1).setFill()
+            rect.fill()
+            rep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? sheet.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        print("wrote \(path)")
+    }
+
+    /// Every icon shape at menu bar size, paused and playing (turned a little), light and dark.
+    @MainActor
+    private static func renderShapes(to path: String) {
+        let cell: CGFloat = 30, scale = 6
+        let shapes = IconShape.allCases
+        let size = NSSize(width: cell * CGFloat(shapes.count), height: cell * 4)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        for row in 0..<4 {
+            let dark = row >= 2, playing = row % 2 == 1
+            let y = size.height - cell * CGFloat(row + 1)
+            NSColor(white: dark ? 0.12 : 0.9, alpha: 1).setFill()
+            NSRect(x: 0, y: y, width: size.width, height: cell).fill()
+            for (column, shape) in shapes.enumerated() {
+                let rect = NSRect(x: CGFloat(column) * cell + (cell - Ink.iconWidth) / 2, y: y + (cell - 22) / 2, width: Ink.iconWidth, height: 22)
+                Ink.drawCog(in: rect, angle: playing ? -0.35 : 0, playing: playing, ink: dark ? .white : .black, pressed: false, shape: shape)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        print("wrote \(path)")
     }
 
     /// One menu bar: a frosted band with a clock on the right and Needle's item just left of it.
@@ -116,7 +191,7 @@ enum Preview {
             : NSGradient(colors: [NSColor(srgbRed: 0.62, green: 0.74, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.97, green: 0.80, blue: 0.88, alpha: 1)])!
     }
 
-    enum Art { case sunset, ocean }
+    enum Art { case sunset, ocean, film }
 
     /// Stand-in album covers drawn in code.
     static func art(_ kind: Art) -> NSImage {
@@ -135,6 +210,25 @@ enum Preview {
                     NSRect(x: 0, y: 60 + i * 34, width: 600, height: 14 - i * 2).fill()
                 }
                 NSRect(x: 0, y: 0, width: 600, height: 60).fill()
+            case .film:
+                // A wide still in black letterbox bands, the kind of cover the app trims.
+                NSColor.black.setFill()
+                rect.fill()
+                let still = NSRect(x: 0, y: 140, width: 600, height: 320)
+                NSGradient(colors: [
+                    NSColor(srgbRed: 0.98, green: 0.74, blue: 0.48, alpha: 1),
+                    NSColor(srgbRed: 0.55, green: 0.36, blue: 0.62, alpha: 1),
+                ])?.draw(in: still, angle: -90)
+                NSColor(srgbRed: 1, green: 0.93, blue: 0.75, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 330, y: 270, width: 110, height: 110)).fill()
+                NSColor(srgbRed: 0.22, green: 0.14, blue: 0.30, alpha: 1).setFill()
+                let hills = NSBezierPath()
+                hills.move(to: NSPoint(x: 0, y: 140))
+                hills.line(to: NSPoint(x: 0, y: 250))
+                hills.curve(to: NSPoint(x: 600, y: 220), controlPoint1: NSPoint(x: 200, y: 330), controlPoint2: NSPoint(x: 380, y: 160))
+                hills.line(to: NSPoint(x: 600, y: 140))
+                hills.close()
+                hills.fill()
             case .ocean:
                 NSGradient(colors: [
                     NSColor(srgbRed: 0.05, green: 0.12, blue: 0.28, alpha: 1),

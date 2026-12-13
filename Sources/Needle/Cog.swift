@@ -59,15 +59,16 @@ enum Ink {
         (text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 
-    /// The cog: a scalloped outline turned to `angle`, with play or pause upright inside it.
-    static func drawCog(in rect: NSRect, angle: Double, playing: Bool, ink: NSColor, pressed: Bool) {
+    /// The icon: the chosen shape's outline (the cog unless changed in Settings) turned to `angle`,
+    /// with play or pause upright inside it.
+    static func drawCog(in rect: NSRect, angle: Double, playing: Bool, ink: NSColor, pressed: Bool, shape: IconShape = .cog) {
         let center = NSPoint(x: rect.midX, y: rect.midY)
         if pressed {
             ink.withAlphaComponent(0.16).setFill()
             NSBezierPath(ovalIn: NSRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20)).fill()
         }
         ink.set()
-        let outline = Glyph.cookie(center: center, radius: cogRadius, lobes: 8, depth: 0.16, rotation: angle)
+        let outline = shape.path(center: center, rotation: angle)
         outline.lineWidth = 1.5
         outline.stroke()
         if playing {
