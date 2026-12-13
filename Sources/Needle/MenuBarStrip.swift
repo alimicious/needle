@@ -1,0 +1,304 @@
+import AppKit
+import QuartzCore
+
+/// Needle's status item at rest: the cog (turning while music plays) and, if switched on, the ticker:
+/// the song and artist beside the cog, which scroll through once when a new song starts if they
+/// don't fit. Hovering it while a song plays opens the pill (PillView), which floats over the item in
+/// its own window, so the status item never changes size for the animation. On macOS 26 the menu
+/// bar slides a status item to its new place whenever its width changes, so resizing the item to
+/// make room made the icon jump about under the pointer.
+@MainActor
+final class MenuBarStrip: NSView {
+    let player: Player
+    let clock: CogClock
+    /// Sets the status item's length (only when the ticker is switched on or the song changes).
+    var onLength: ((CGFloat) -> Void)?
+    /// The pointer is over the item while a song plays: time to open the pill.
+    var onHover: (() -> Void)?
+    var onMenu: (() -> Void)?
+
+    /// While the pill is open it draws the cog itself, exactly on top of this one.
+    var pillShowing = false {
+        didSet {
+            updateLink()
+            canvas.needsDisplay = true
+        }
+    }
+    /// How far out the pill is; the ticker fades as it comes.
+    var pillReveal: CGFloat = 0 { didSet { canvas.needsDisplay = true } }
+
+    private let canvas = Canvas()
+    private var iconPressed = false
+    private var link: CADisplayLink?
+
+    // The ticker.
+    /// Between the ticker and the cog, and before the ticker (the cog has 3 pt of its own).
+    private let tickerGap: CGFloat = 4
+    private let leadingPad: CGFloat = 3
+    /// The ticker's widest. Longer songs show their start, fading out by the cog, and scroll
+    /// through once when they begin.
+    private let tickerMaxWidth: CGFloat = 120
+    private let fadeWidth: CGFloat = 10
+    /// Scrolling speed, in points a second.
+    private let tickerSpeed = 30.0
+    /// The song the ticker last started a pass for, and when.
+    private var tickerKey: String?
+    private var tickerStart: CFTimeInterval = 0
+    private var tickerTextWidth: CGFloat = 0
+    /// For `--render`: a fixed scroll position instead of the clock.
+    private var frozenTickerOffset: CGFloat?
+
+    init(player: Player, clock: CogClock) {
+        self.player = player
+        self.clock = clock
+        super.init(frame: NSRect(x: 0, y: 0, width: Ink.iconWidth, height: 22))
+        autoresizingMask = [.width, .height]
+        canvas.frame = bounds
+        canvas.autoresizingMask = [.width, .height]
+        canvas.draw = { [weak self] in self?.drawContent() }
+        addSubview(canvas)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("Needle")
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Clicks belong to the strip, not the canvas inside it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: State
+
+    private var playingNow: Bool { player.isPlaying && player.status == .ready }
+    /// The pill only comes out while music is playing.
+    var canOpenPill: Bool { playingNow && (player.track?.duration ?? 0) > 0 }
+    private var tickerShown: Bool { player.titleInMenuBar && player.status == .ready && player.track != nil }
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var slotWidth: CGFloat { min(tickerTextWidth, tickerMaxWidth) }
+
+    var restingLength: CGFloat {
+        guard tickerShown, tickerTextWidth > 0 else { return Ink.iconWidth }
+        return Ink.iconWidth + tickerGap + slotWidth + leadingPad
+    }
+
+    func playerChanged() {
+        refreshTicker()
+        onLength?(restingLength)
+        setAccessibilityValue(player.track.map { "\($0.title) by \($0.artist)" })
+        toolTip = switch player.status {
+        case .notRunning: "Needle: Spotify is closed. Click to open it."
+        case .needsPermission: "Needle: click to connect to Spotify"
+        case .denied: "Needle: allow Spotify in System Settings › Automation"
+        case .idle: "Needle: nothing playing"
+        case .ready: player.isPlaying ? nil : "\(player.track?.title ?? "Paused"): click to play"
+        }
+        canvas.needsDisplay = true
+        updateLink()
+    }
+
+    /// Redraws only while something moves: the cog at 30 frames a second, which is plenty for it,
+    /// and the ticker at 60 while it scrolls, so the text glides.
+    private func updateLink() {
+        let scrolling = tickerState(at: CACurrentMediaTime()).moving
+        guard !pillShowing, clock.running || scrolling else {
+            link?.invalidate()
+            link = nil
+            return
+        }
+        let rate = scrolling
+            ? CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            : CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        if let link {
+            if link.preferredFrameRateRange != rate { link.preferredFrameRateRange = rate }
+            return
+        }
+        let link = displayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = rate
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick() {
+        canvas.needsDisplay = true
+        updateLink()
+    }
+
+    // MARK: Ticker
+
+    private func tickerString(for track: Track) -> String {
+        track.artist.isEmpty ? track.title : "\(track.title) · \(track.artist)"
+    }
+
+    /// A new song (or the ticker just switched on) starts a fresh pass.
+    private func refreshTicker() {
+        let key = tickerShown ? player.track.map { "\($0.id)\n\($0.title)\n\($0.artist)" } : nil
+        guard key != tickerKey else { return }
+        tickerKey = key
+        tickerTextWidth = player.track.map { Ink.textWidth(tickerString(for: $0), font: Ink.titleFont) } ?? 0
+        tickerStart = CACurrentMediaTime()
+    }
+
+    /// Where the text sits and how visible it is, `t` seconds into a pass: a pause to read the
+    /// start, a scroll to the end, a pause there, then a fade back to the start, where it stays.
+    private func tickerState(at now: CFTimeInterval) -> (offset: CGFloat, alpha: CGFloat, moving: Bool) {
+        if let frozenTickerOffset { return (frozenTickerOffset, 1, false) }
+        let overflow = tickerTextWidth - slotWidth
+        guard tickerShown, overflow > 0.5, !reduceMotion else { return (0, 1, false) }
+        let t = now - tickerStart
+        let scroll = Double(overflow) / tickerSpeed + 0.4
+        let scrolled = 1.2 + scroll, held = scrolled + 1.5, gone = held + 0.3, back = gone + 0.3
+        func ease(_ x: Double) -> CGFloat {
+            let x = min(max(x, 0), 1)
+            return CGFloat(x * x * (3 - 2 * x))
+        }
+        switch t {
+        case ..<1.2: return (0, 1, true)
+        case ..<scrolled: return (overflow * ease((t - 1.2) / scroll), 1, true)
+        case ..<held: return (overflow, 1, true)
+        case ..<gone: return (overflow, 1 - ease((t - held) / 0.3), true)
+        case ..<back: return (0, ease((t - gone) / 0.3), true)
+        default: return (0, 1, false)
+        }
+    }
+
+    /// The song in a slot left of the cog. Text running past an edge fades out there rather than
+    /// being cut off.
+    private func drawTicker(_ track: Track, ink: NSColor, fade pillFade: CGFloat) {
+        let state = tickerState(at: CACurrentMediaTime())
+        let alpha = state.alpha * pillFade
+        guard alpha > 0.01, let context = NSGraphicsContext.current?.cgContext else { return }
+        let slot = NSRect(x: iconRect.minX - tickerGap - slotWidth, y: 0, width: slotWidth, height: bounds.height)
+        let text = NSMutableAttributedString(string: track.title, attributes: [
+            .font: Ink.titleFont, .foregroundColor: ink.withAlphaComponent(alpha),
+        ])
+        if !track.artist.isEmpty {
+            text.append(NSAttributedString(string: " · \(track.artist)", attributes: [
+                .font: Ink.titleFont, .foregroundColor: ink.withAlphaComponent(alpha * 0.6),
+            ]))
+        }
+        context.saveGState()
+        let overflow = tickerTextWidth - slot.width
+        if overflow > 0.5 {
+            let left = min(state.offset / fadeWidth, 1), right = min((overflow - state.offset) / fadeWidth, 1)
+            if let mask = fadeMask(width: slot.width, left: left, right: right) {
+                context.clip(to: slot, mask: mask)
+            }
+        }
+        let font = Ink.titleFont
+        let height = ceil(font.ascender - font.descender)
+        text.draw(with: NSRect(x: slot.minX - state.offset, y: slot.midY - height / 2 - 0.5,
+                               width: tickerTextWidth + 20, height: height),
+                  options: [.usesLineFragmentOrigin])
+        context.restoreGState()
+    }
+
+    /// A one-pixel-tall grey ramp to clip with: white shows, black hides. `left` and `right` say
+    /// how strongly each edge fades (0 to 1), so a fade eases in as the text starts to move.
+    private func fadeMask(width: CGFloat, left: CGFloat, right: CGFloat) -> CGImage? {
+        let pixels = max(Int(ceil(width * 2)), 2)
+        let fade = fadeWidth * 2
+        var bytes = [UInt8](repeating: 255, count: pixels)
+        for i in 0..<pixels {
+            let x = CGFloat(i) + 0.5
+            let fromLeft = 1 - left * (1 - min(x / fade, 1))
+            let fromRight = 1 - right * (1 - min((CGFloat(pixels) - x) / fade, 1))
+            bytes[i] = UInt8((max(0, min(1, fromLeft, fromRight)) * 255).rounded())
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: pixels, height: 1, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: pixels,
+                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    // MARK: Pointer
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if canOpenPill { onHover?() }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        // Also opens it when music starts under a resting pointer (say, right after clicking play).
+        if canOpenPill && !pillShowing { onHover?() }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if iconPressed {
+            iconPressed = false
+            canvas.needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { return onMenu?() ?? () }
+        iconPressed = true
+        canvas.needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        if inside != iconPressed {
+            iconPressed = inside
+            canvas.needsDisplay = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard iconPressed else { return }
+        iconPressed = false
+        canvas.needsDisplay = true
+        player.primaryAction()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onMenu?()
+    }
+
+    // MARK: Drawing
+
+    private var iconRect: NSRect {
+        NSRect(x: bounds.maxX - Ink.iconWidth, y: 0, width: Ink.iconWidth, height: bounds.height)
+    }
+
+    private func drawContent() {
+        let ink = Ink.solid(effectiveAppearance)
+        if tickerShown, pillReveal < 1, let track = player.track {
+            drawTicker(track, ink: ink, fade: 1 - min(max(pillReveal * 2, 0), 1))
+        }
+        guard !pillShowing else { return }
+        // Dimmed until Needle can talk to Spotify.
+        let connected = player.status == .ready || player.status == .idle
+        Ink.drawCog(in: iconRect, angle: clock.angle(), playing: playingNow,
+                    ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed)
+    }
+
+    /// What a click at the middle of the icon would land on, for the self-test.
+    func iconHitDescription() -> String {
+        guard let window, let content = window.contentView else { return "no window" }
+        let inWindow = convert(NSPoint(x: iconRect.midX, y: iconRect.midY), to: nil)
+        let hit = content.hitTest(content.convert(inWindow, from: nil))
+        return hit.map { String(describing: type(of: $0)) } ?? "nothing"
+    }
+
+    /// For `--render`: the ticker held `tickerOffset` points in, and the width to match.
+    func settleForRender(tickerOffset: CGFloat) {
+        refreshTicker()
+        frozenTickerOffset = min(tickerOffset, max(tickerTextWidth - slotWidth, 0))
+        frame.size.width = restingLength
+    }
+
+    /// Draws into the current graphics context, for `--render`.
+    func drawForRender() {
+        drawContent()
+    }
+}

@@ -1,0 +1,155 @@
+import AppKit
+import SwiftUI
+
+/// `--render`: the menu bar item in its main states, on light and dark menu bars. Made-up songs and
+/// code-drawn artwork, so nothing depends on Spotify.
+enum Preview {
+    @MainActor
+    static func render(to path: String) {
+        let base = path.hasSuffix(".png") ? String(path.dropLast(4)) : path
+        let sunset = Track(id: "a", title: "Paper Lanterns Over the Harbour", artist: "Mira Coast",
+                           album: "Low Tide Radio", duration: 224, artworkURL: nil)
+        let night = Track(id: "b", title: "Glasshouse", artist: "Velvet Minor",
+                          album: "After Hours", duration: 191, artworkURL: nil)
+        let short = Track(id: "c", title: "Lumen", artist: "Oda", album: "Lumen", duration: 200, artworkURL: nil)
+        func playing(_ track: Track? = nil) -> Player {
+            Player(preview: .ready, track: track ?? sunset, playing: true, position: 83, artwork: art(.sunset))
+        }
+        // Each row: a player, how far the pill is out, the cog's angle, a scrub position, and how far
+        // the ticker has scrolled (nil: ticker off).
+        let rows: [(Player, CGFloat, Double, Double?, CGFloat?)] = [
+            (playing(), 0, 0.2, nil, nil),
+            (playing(), 0, 0.2, nil, 0),
+            (playing(), 0, 0.9, nil, 80),
+            (playing(short), 0, 1.6, nil, 0),
+            (playing(), 0.3, 1.5, nil, 0),
+            (playing(), 1, 4.4, nil, 0),
+            (playing(), 1, 4.4, 0.68, 0),
+            (Player(preview: .ready, track: night, playing: false, position: 141, artwork: art(.ocean)), 0, 0, nil, 0),
+            (Player(preview: .needsPermission, track: nil, playing: false, position: 0, artwork: nil), 0, 0, nil, 0),
+        ]
+        let columnWidth: CGFloat = 380, barHeight: CGFloat = 24, rowGap: CGFloat = 16, margin: CGFloat = 20
+        let size = NSSize(width: columnWidth * 2, height: margin * 2 + CGFloat(rows.count) * (barHeight + rowGap) - rowGap)
+        let scale = 3
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        for (column, dark) in [false, true].enumerated() {
+            let columnRect = NSRect(x: CGFloat(column) * columnWidth, y: 0, width: columnWidth, height: size.height)
+            wallpaper(dark: dark).draw(in: columnRect, angle: -35)
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            for (index, row) in rows.enumerated() {
+                let (player, reveal, spin, scrub, ticker) = row
+                player.titleInMenuBar = ticker != nil
+                if let scrub, let track = player.track { player.scrubPosition = scrub * track.duration }
+                let y = size.height - margin - CGFloat(index + 1) * barHeight - CGFloat(index) * rowGap
+                appearance.performAsCurrentDrawingAppearance {
+                    drawBar(player: player, reveal: reveal, spin: spin, scrub: scrub, ticker: ticker ?? 0, dark: dark, appearance: appearance,
+                            in: NSRect(x: columnRect.minX + 12, y: y, width: columnWidth - 24, height: barHeight))
+                }
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let out = "\(base)-menubar.png"
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+        print("wrote \(out)")
+
+        if let icon = AppIcon.render(pixels: 512) {
+            try? icon.write(to: URL(fileURLWithPath: "\(base)-icon.png"))
+        }
+    }
+
+    /// One menu bar: a frosted band with a clock on the right and Needle's item just left of it.
+    @MainActor
+    private static func drawBar(player: Player, reveal: CGFloat, spin: Double, scrub: Double?, ticker: CGFloat, dark: Bool, appearance: NSAppearance, in rect: NSRect) {
+        NSColor.white.withAlphaComponent(dark ? 0.06 : 0.28).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+        let clockFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+        let clock = "Sat 13 Dec  00:41" as NSString
+        let clockSize = clock.size(withAttributes: [.font: clockFont])
+        clock.draw(at: NSPoint(x: rect.maxX - clockSize.width - 10, y: rect.midY - clockSize.height / 2),
+                   withAttributes: [.font: clockFont, .foregroundColor: NSColor.labelColor])
+
+        let cog = CogClock()
+        cog.freeze(at: spin)
+        let right = rect.maxX - clockSize.width - 22
+        let strip = MenuBarStrip(player: player, clock: cog)
+        strip.appearance = appearance
+        strip.frame = NSRect(x: 0, y: 0, width: Ink.iconWidth, height: rect.height)
+        strip.settleForRender(tickerOffset: ticker)
+        strip.pillShowing = reveal > 0
+        strip.pillReveal = reveal
+        draw(at: NSPoint(x: right - strip.restingLength, y: rect.minY)) { strip.drawForRender() }
+
+        guard reveal > 0 else { return }
+        let pill = PillView(player: player, clock: cog)
+        pill.appearance = appearance
+        pill.frame = NSRect(x: 0, y: 0, width: PillView.fullWidth, height: rect.height)
+        pill.settle(reveal: reveal, scrubbing: scrub)
+        let origin = NSPoint(x: right - PillView.fullWidth, y: rect.minY)
+        // Stand-in for the glass, which can't be drawn offscreen.
+        let glass = pill.pillRect.offsetBy(dx: origin.x, dy: origin.y)
+        NSColor.white.withAlphaComponent(dark ? 0.16 : 0.5).setFill()
+        NSBezierPath(roundedRect: glass, xRadius: glass.height / 2, yRadius: glass.height / 2).fill()
+        NSColor.white.withAlphaComponent(dark ? 0.22 : 0.8).setStroke()
+        NSBezierPath(roundedRect: glass.insetBy(dx: 0.5, dy: 0.5), xRadius: glass.height / 2, yRadius: glass.height / 2).stroke()
+        draw(at: origin) { pill.drawForRender() }
+    }
+
+    private static func draw(at origin: NSPoint, _ body: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        let move = NSAffineTransform()
+        move.translateX(by: origin.x, yBy: origin.y)
+        move.concat()
+        body()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private static func wallpaper(dark: Bool) -> NSGradient {
+        dark
+            ? NSGradient(colors: [NSColor(srgbRed: 0.07, green: 0.09, blue: 0.24, alpha: 1), NSColor(srgbRed: 0.30, green: 0.11, blue: 0.30, alpha: 1)])!
+            : NSGradient(colors: [NSColor(srgbRed: 0.62, green: 0.74, blue: 1.0, alpha: 1), NSColor(srgbRed: 0.97, green: 0.80, blue: 0.88, alpha: 1)])!
+    }
+
+    enum Art { case sunset, ocean }
+
+    /// Stand-in album covers drawn in code.
+    static func art(_ kind: Art) -> NSImage {
+        NSImage(size: NSSize(width: 600, height: 600), flipped: false) { rect in
+            switch kind {
+            case .sunset:
+                NSGradient(colors: [
+                    NSColor(srgbRed: 0.98, green: 0.62, blue: 0.30, alpha: 1),
+                    NSColor(srgbRed: 0.93, green: 0.35, blue: 0.40, alpha: 1),
+                    NSColor(srgbRed: 0.45, green: 0.18, blue: 0.45, alpha: 1),
+                ])?.draw(in: rect, angle: -90)
+                NSColor(srgbRed: 1, green: 0.85, blue: 0.55, alpha: 1).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 190, y: 230, width: 220, height: 220)).fill()
+                NSColor(srgbRed: 0.30, green: 0.12, blue: 0.32, alpha: 1).setFill()
+                for i in 0..<5 {
+                    NSRect(x: 0, y: 60 + i * 34, width: 600, height: 14 - i * 2).fill()
+                }
+                NSRect(x: 0, y: 0, width: 600, height: 60).fill()
+            case .ocean:
+                NSGradient(colors: [
+                    NSColor(srgbRed: 0.05, green: 0.12, blue: 0.28, alpha: 1),
+                    NSColor(srgbRed: 0.10, green: 0.45, blue: 0.62, alpha: 1),
+                ])?.draw(in: rect, angle: 90)
+                NSColor(srgbRed: 0.55, green: 0.90, blue: 0.95, alpha: 0.85).setStroke()
+                for i in 0..<6 {
+                    let wave = NSBezierPath()
+                    wave.lineWidth = 10
+                    let y = 120 + CGFloat(i) * 70
+                    wave.move(to: NSPoint(x: -20, y: y))
+                    wave.curve(to: NSPoint(x: 620, y: y), controlPoint1: NSPoint(x: 200, y: y + 60), controlPoint2: NSPoint(x: 400, y: y - 60))
+                    wave.stroke()
+                }
+            }
+            return true
+        }
+    }
+}
