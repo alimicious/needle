@@ -59,7 +59,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Needle plays, pauses and scrubs Spotify, and shows the song that's playing.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Needle plays, pauses and scrubs Spotify or Apple Music, and shows the song that's playing.</string>
 </dict>
 </plist>
 PLIST

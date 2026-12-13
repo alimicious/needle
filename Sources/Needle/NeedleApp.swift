@@ -24,15 +24,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         // --selftest [file]  open the real panel, report where it landed and what it shows, quit.
         // Launch with `open App --args --selftest file` so macOS treats Needle (not the shell) as
-        // the app asking Spotify, which is whose permission counts.
+        // the app asking the music app, which is whose permission counts.
         if let i = args.firstIndex(of: "--selftest") {
             controller.selfTest(output: i + 1 < args.count ? args[i + 1] : nil)
         }
         // Checks GitHub for a newer release shortly after launch, then every few hours.
-        if !args.contains("--selftest") && !args.contains("--menu-demo") { controller.updates.start() }
+        if !args.contains("--selftest") && !args.contains("--menu-demo") && !args.contains("--card-demo") && !args.contains("--switch-test")
+            && !args.contains("--hover-test") && !args.contains("--stuck-test") { controller.updates.start() }
         // --demo [seconds]  hold the scrubber open, for screenshots
         if let i = args.firstIndex(of: "--demo") {
             controller.demo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 8 : 8)
+        }
+        // --switch-test  shuffle and repeat on and back off in the music app, reading back each time
+        if args.contains("--switch-test") { controller.switchTest() }
+        // --hover-test  open the scrubber twice in quick succession and report any width change made while the item draws
+        if args.contains("--hover-test") { controller.hoverTest() }
+        // --stuck-test  pretend the music app is closed while it runs, and check Needle finds it again
+        if args.contains("--stuck-test") { controller.stuckTest() }
+        // --card-demo [seconds]  show the new-song card, for screenshots
+        if let i = args.firstIndex(of: "--card-demo") {
+            controller.cardDemo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 4 : 4)
         }
         // --menu-demo [seconds]  open the right-click menu on its own, for screenshots
         if let i = args.firstIndex(of: "--menu-demo") {
@@ -62,6 +73,17 @@ enum Flags {
         if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
             Preview.render(to: args[i + 1])
             exit(0)
+        }
+        // --check-scripts  compile every AppleScript for both apps, without sending anything
+        if args.contains("--check-scripts") {
+            var failed = false
+            for source in Source.allCases {
+                for check in Bridge(source: source).checkScripts() {
+                    print("\(source.name) \(check.name): \(check.error ?? "ok")")
+                    failed = failed || check.error != nil
+                }
+            }
+            exit(failed ? 1 : 0)
         }
         if args.contains("--generate-update-key") {
             let key = Curve25519.Signing.PrivateKey()

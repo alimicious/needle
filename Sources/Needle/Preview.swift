@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// `--render`: the menu bar item in its main states, on light and dark menu bars. Made-up songs and
-/// code-drawn artwork, so nothing depends on Spotify.
+/// `--render`: the menu bar item in its main states, on light and dark menu bars, plus the menu's
+/// header and volume slider, the new-song card, every icon shape and the app icon. Made-up songs and
+/// code-drawn artwork, so nothing depends on a music app.
 enum Preview {
     @MainActor
     static func render(to path: String) {
@@ -15,20 +16,21 @@ enum Preview {
         func playing(_ track: Track? = nil) -> Player {
             Player(preview: .ready, track: track ?? sunset, playing: true, position: 83, artwork: art(.sunset))
         }
-        // Each row: a player, how far the pill is out, the cog's angle, a scrub position, and how far
-        // the ticker has scrolled (nil: ticker off).
-        let rows: [(Player, CGFloat, Double, Double?, CGFloat?)] = [
-            (playing(), 0, 0.2, nil, nil),
-            (playing(), 0, 0.2, nil, 0),
-            (playing(), 0, 0.9, nil, 80),
-            (playing(short), 0, 1.6, nil, 0),
-            (playing(), 0.3, 1.5, nil, 0),
-            (playing(), 1, 4.4, nil, 0),
-            (playing(), 1, 4.4, 0.68, 0),
-            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .star), 1, 0.3, nil, 0),
-            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .square), 0, 0.3, nil, 0),
-            (Player(preview: .ready, track: night, playing: false, position: 141, artwork: art(.ocean)), 0, 0, nil, 0),
-            (Player(preview: .needsPermission, track: nil, playing: false, position: 0, artwork: nil), 0, 0, nil, 0),
+        // Each row: a player, how far the pill is out, the cog's angle, a scrub position, how far the
+        // ticker has scrolled (nil: ticker off), and whether the volume shows in place of the time.
+        let rows: [(Player, CGFloat, Double, Double?, CGFloat?, Bool)] = [
+            (playing(), 0, 0.2, nil, nil, false),
+            (playing(), 0, 0.2, nil, 0, false),
+            (playing(), 0, 0.9, nil, 80, false),
+            (playing(short), 0, 1.6, nil, 0, false),
+            (playing(), 0.3, 1.5, nil, 0, false),
+            (playing(), 1, 4.4, nil, 0, false),
+            (playing(), 1, 4.4, 0.68, 0, false),
+            (playing(), 1, 4.4, nil, 0, true),
+            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .star), 1, 0.3, nil, 0, false),
+            (Player(preview: .ready, track: short, playing: true, position: 83, artwork: art(.sunset), shape: .square), 0, 0.3, nil, 0, false),
+            (Player(preview: .ready, track: night, playing: false, position: 141, artwork: art(.ocean)), 0, 0, nil, 0, false),
+            (Player(preview: .needsPermission, track: nil, playing: false, position: 0, artwork: nil), 0, 0, nil, 0, false),
         ]
         let columnWidth: CGFloat = 380, barHeight: CGFloat = 24, rowGap: CGFloat = 16, margin: CGFloat = 20
         let size = NSSize(width: columnWidth * 2, height: margin * 2 + CGFloat(rows.count) * (barHeight + rowGap) - rowGap)
@@ -45,12 +47,12 @@ enum Preview {
             wallpaper(dark: dark).draw(in: columnRect, angle: -35)
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
             for (index, row) in rows.enumerated() {
-                let (player, reveal, spin, scrub, ticker) = row
+                let (player, reveal, spin, scrub, ticker, volume) = row
                 player.titleInMenuBar = ticker != nil
                 if let scrub, let track = player.track { player.scrubPosition = scrub * track.duration }
                 let y = size.height - margin - CGFloat(index + 1) * barHeight - CGFloat(index) * rowGap
                 appearance.performAsCurrentDrawingAppearance {
-                    drawBar(player: player, reveal: reveal, spin: spin, scrub: scrub, ticker: ticker ?? 0, dark: dark, appearance: appearance,
+                    drawBar(player: player, reveal: reveal, spin: spin, scrub: scrub, volume: volume, ticker: ticker ?? 0, dark: dark, appearance: appearance,
                             in: NSRect(x: columnRect.minX + 12, y: y, width: columnWidth - 24, height: barHeight))
                 }
             }
@@ -68,44 +70,63 @@ enum Preview {
         }
     }
 
-    /// The top of the right-click menu, light and dark, drawn by AppKit the way the menu draws it:
-    /// once with a plain cover, once with a film still in letterbox bands, trimmed as the app trims it.
+    /// The top of the right-click menu and its volume slider, light and dark, drawn by AppKit the way
+    /// the menu draws them: once with a plain cover, once with a film still in letterbox bands, trimmed
+    /// as the app trims it. Then the new-song card on stand-in glass (real glass can't be drawn
+    /// offscreen), over the wallpaper.
     @MainActor
     private static func renderMenuHeader(to path: String, track: Track) {
-        let scale = 3
-        var tiles: [(NSBitmapImageRep, Bool)] = []
-        for cover in [art(.sunset), Artwork.trimmingBands(art(.film))] {
-            let player = Player(preview: .ready, track: track, playing: true, position: 83, artwork: cover)
-            for dark in [false, true] {
+        var parts: [(NSView, Bool, Bool)] = []  // view, dark, on glass
+        for dark in [false, true] {
+            for cover in [art(.sunset), Artwork.trimmingBands(art(.film))] {
+                let player = Player(preview: .ready, track: track, playing: true, position: 83, artwork: cover)
                 let host = NSHostingView(rootView: MenuHeader(player: player).environment(\.colorScheme, dark ? .dark : .light))
-                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 host.frame = NSRect(origin: .zero, size: host.fittingSize)
-                host.layoutSubtreeIfNeeded()
-                guard let rep = NSBitmapImageRep(
-                    bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width) * scale, pixelsHigh: Int(host.bounds.height) * scale,
-                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                    bytesPerRow: 0, bitsPerPixel: 0) else { continue }
-                rep.size = host.bounds.size
-                host.appearance?.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
-                tiles.append((rep, dark))
+                parts.append((host, dark, false))
             }
+            parts.append((VolumeRow(volume: 62), dark, false))
         }
-        guard let first = tiles.first?.0 else { return }
-        let tile = first.size
+        for dark in [false, true] {
+            let player = Player(preview: .ready, track: track, playing: true, position: 83, artwork: art(.sunset))
+            let host = NSHostingView(rootView: SongCardView(player: player).environment(\.colorScheme, dark ? .dark : .light))
+            host.frame = NSRect(origin: .zero, size: SongCard.size)
+            parts.append((host, dark, true))
+        }
+        let scale = 3, pad: CGFloat = 12
+        let width = (parts.map(\.0.frame.width).max() ?? 260) + pad * 2
+        let height = parts.reduce(pad) { $0 + $1.0.frame.height + pad }
         guard let sheet = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(tile.width) * scale, pixelsHigh: Int(tile.height) * tiles.count * scale,
+            bitmapDataPlanes: nil, pixelsWide: Int(width) * scale, pixelsHigh: Int(height) * scale,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0) else { return }
-        sheet.size = NSSize(width: tile.width, height: tile.height * CGFloat(tiles.count))
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: sheet)
-        for (i, (rep, dark)) in tiles.enumerated() {
-            let rect = NSRect(x: 0, y: sheet.size.height - tile.height * CGFloat(i + 1), width: tile.width, height: tile.height)
-            NSColor(white: dark ? 0.17 : 0.93, alpha: 1).setFill()
-            rect.fill()
+        sheet.size = NSSize(width: width, height: height)
+        var y = height
+        for (view, dark, onGlass) in parts {
+            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+            view.appearance = appearance
+            view.layoutSubtreeIfNeeded()
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * scale, pixelsHigh: Int(view.bounds.height) * scale,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+            rep.size = view.bounds.size
+            appearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+            let band = NSRect(x: 0, y: y - view.frame.height - pad, width: width, height: view.frame.height + pad)
+            let rect = NSRect(x: pad, y: y - pad - view.frame.height, width: view.frame.width, height: view.frame.height)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: sheet)
+            if onGlass {
+                wallpaper(dark: dark).draw(in: band, angle: -35)
+                NSColor.white.withAlphaComponent(dark ? 0.16 : 0.55).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18).fill()
+            } else {
+                NSColor(white: dark ? 0.17 : 0.93, alpha: 1).setFill()
+                band.fill()
+            }
             rep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            NSGraphicsContext.restoreGraphicsState()
+            y -= view.frame.height + pad
         }
-        NSGraphicsContext.restoreGraphicsState()
         try? sheet.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         print("wrote \(path)")
     }
@@ -140,7 +161,7 @@ enum Preview {
 
     /// One menu bar: a frosted band with a clock on the right and Needle's item just left of it.
     @MainActor
-    private static func drawBar(player: Player, reveal: CGFloat, spin: Double, scrub: Double?, ticker: CGFloat, dark: Bool, appearance: NSAppearance, in rect: NSRect) {
+    private static func drawBar(player: Player, reveal: CGFloat, spin: Double, scrub: Double?, volume: Bool = false, ticker: CGFloat, dark: Bool, appearance: NSAppearance, in rect: NSRect) {
         NSColor.white.withAlphaComponent(dark ? 0.06 : 0.28).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
         let clockFont = NSFont.systemFont(ofSize: 13, weight: .medium)
@@ -163,7 +184,7 @@ enum Preview {
         let pill = PillView(player: player, clock: cog)
         pill.appearance = appearance
         pill.frame = NSRect(x: 0, y: 0, width: PillView.fullWidth, height: rect.height)
-        pill.settle(reveal: reveal, scrubbing: scrub)
+        pill.settle(reveal: reveal, scrubbing: scrub, showingVolume: volume)
         pill.drawUnder = { icon, ink, fade in strip.drawTicker(beside: icon, ink: ink, fade: fade) }
         let origin = NSPoint(x: right - PillView.fullWidth, y: rect.minY)
         draw(at: origin) { pill.drawUnderForRender() }

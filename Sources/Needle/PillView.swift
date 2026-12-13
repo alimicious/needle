@@ -173,7 +173,8 @@ final class PillController {
 /// The pill: a glass capsule that grows leftwards out of the cog, with the time and the wavy
 /// progress line sliding out from under the cog as it goes. The cog rolls like a gear while the
 /// line comes out (clockwise, as if it were paying the line out from underneath) and rolls back
-/// as it goes in. Drag or swipe along the line to scrub; click the cog to play or pause.
+/// as it goes in. Drag or swipe along the line to scrub; click the cog to play or pause. Swiping up
+/// or down (or ⌥ with a mouse wheel) changes the volume, shown for a moment in place of the time.
 @MainActor
 final class PillView: NSView {
     let player: Player
@@ -215,6 +216,11 @@ final class PillView: NSView {
     private var scrubFraction: Double?
     private var scrolling = false
     private var scrollCommit: Timer?
+    /// What the current swipe does, decided by its first movement and kept until it ends.
+    private enum ScrollAxis { case scrub, volume }
+    private var scrollAxis: ScrollAxis?
+    /// The volume shows in place of the time until then.
+    private var volumeShownUntil: Date?
     private var iconPressed = false
     private var overWave = false
     private var link: CADisplayLink?
@@ -469,9 +475,21 @@ final class PillView: NSView {
     override func scrollWheel(with event: NSEvent) {
         guard expanded, isReady, let track = player.track else { return }
         let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        // A new trackpad gesture, or a mouse wheel notch (which has no phases), decides afresh.
+        if event.phase == .began || (event.phase.isEmpty && event.momentumPhase.isEmpty) { scrollAxis = nil }
+        if scrollAxis == nil {
+            if event.modifierFlags.contains(.option) {
+                scrollAxis = .volume
+            } else if event.hasPreciseScrollingDeltas {
+                guard abs(dx) + abs(dy) > 0.3 else { return }
+                scrollAxis = abs(dx) >= abs(dy) ? .scrub : .volume
+            } else {
+                scrollAxis = .scrub
+            }
+        }
+        if scrollAxis == .volume { return changeVolume(event) }
         let seconds: Double
         if event.hasPreciseScrollingDeltas {
-            guard abs(dx) > abs(dy) else { return }
             // Fingers moving right means forward, whichever way scrolling is set to go.
             let fingersRight = event.isDirectionInvertedFromDevice ? dx : -dx
             seconds = Double(fingersRight) * 0.12
@@ -487,6 +505,18 @@ final class PillView: NSView {
         scrollCommit = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.commitScroll() }
         }
+    }
+
+    /// Fingers (or the wheel) going up turn it up, whichever way scrolling is set to go.
+    private func changeVolume(_ event: NSEvent) {
+        guard player.volume != nil else { return }
+        let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        let inverted = event.isDirectionInvertedFromDevice
+        let up = inverted ? -dy : dy, right = inverted ? dx : -dx
+        let amount = abs(dy) >= abs(dx) ? up : right
+        player.nudgeVolume(by: Double(amount) * (event.hasPreciseScrollingDeltas ? 0.4 : 4))
+        volumeShownUntil = Date().addingTimeInterval(1.2)
+        canvas.needsDisplay = true
     }
 
     private func commitScroll() {
@@ -551,6 +581,12 @@ final class PillView: NSView {
 
     private func drawTime(ink: NSColor, alpha: CGFloat, now: Date) {
         guard alpha > 0 else { return }
+        if let until = volumeShownUntil, until > now, let volume = player.volume {
+            let color = accent()
+            Ink.drawText("\(volume)%", in: timeRect, font: Ink.timeFont,
+                         color: color.withAlphaComponent(color.alphaComponent * alpha), align: .right)
+            return
+        }
         let seconds = player.scrubPosition ?? player.position(at: now)
         let color = scrubFraction != nil ? accent() : ink
         Ink.drawText(Ink.format(seconds), in: timeRect, font: Ink.timeFont,
@@ -616,7 +652,8 @@ final class PillView: NSView {
     // MARK: Render support
 
     /// For `--render`: a frozen frame part-way out, without animating.
-    func settle(reveal: CGFloat, scrubbing fraction: Double? = nil) {
+    func settle(reveal: CGFloat, scrubbing fraction: Double? = nil, showingVolume: Bool = false) {
+        volumeShownUntil = showingVolume ? .distantFuture : nil
         expanded = reveal > 0
         self.reveal = reveal
         wavePhase = 1.2

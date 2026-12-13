@@ -108,11 +108,11 @@ $NOTES
 1. Download **$APP_NAME-$VERSION.zip** below and double-click it to unzip.
 2. Drag **$APP_NAME** into your **Applications** folder and open it.
 3. macOS will say it can't verify the app, because it isn't notarized by Apple. Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
-4. Right-click the cog in your menu bar and choose **Connect to Spotify…**, then click **OK** when macOS asks.
+4. Play something in Spotify or Apple Music, right-click the cog in your menu bar and choose **Connect to Spotify…** (or **Connect to Apple Music…**), then click **OK** when macOS asks.
 
 Already have Needle? It updates itself: within a few hours, or straight away with right-click → Settings → **Check for Updates…**
 
-Requires macOS 26 or later and the Spotify app. Runs on Apple Silicon and Intel Macs. Needle controls Spotify on your Mac, loads album art from Spotify, and checks GitHub for updates. It collects nothing.
+Requires macOS 26 or later and Spotify or Apple Music. Runs on Apple Silicon and Intel Macs. Needle controls Spotify or the Music app on your Mac, loads album art from Spotify (Apple Music's comes from the song itself), and checks GitHub for updates. It collects nothing.
 NOTES_END
 
 # Prove it: a copy of the app in a scratch folder fetches the live release the way installed copies

@@ -89,9 +89,9 @@ final class MenuBarStrip: NSView {
         onLength?(restingLength)
         setAccessibilityValue(player.track.map { "\($0.title) by \($0.artist)" })
         toolTip = switch player.status {
-        case .notRunning: "Needle: Spotify is closed. Click to open it."
-        case .needsPermission: "Needle: click to connect to Spotify"
-        case .denied: "Needle: allow Spotify in System Settings › Automation"
+        case .notRunning: "Needle: \(player.source.appName) is closed. Click to open it."
+        case .needsPermission: "Needle: click to connect to \(player.source.name)"
+        case .denied: "Needle: allow \(player.source.appName) in System Settings › Automation"
         case .idle: "Needle: nothing playing"
         case .ready: player.isPlaying ? nil : "\(player.track?.title ?? "Paused"): click to play"
         }
@@ -226,6 +226,8 @@ final class MenuBarStrip: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        // Look again before a click can land, so the menu never offers a stale "closed".
+        if !player.canControl { player.refresh() }
         if canOpenPill { onHover?() }
     }
 
@@ -276,7 +278,7 @@ final class MenuBarStrip: NSView {
         guard !pillShowing else { return }
         let ink = Ink.solid(effectiveAppearance)
         drawTicker(beside: iconRect, ink: ink)
-        // Dimmed until Needle can talk to Spotify.
+        // Dimmed until Needle can talk to the music app.
         let connected = player.status == .ready || player.status == .idle
         Ink.drawCog(in: iconRect, angle: clock.angle(), playing: playingNow,
                     ink: connected ? ink : ink.withAlphaComponent(0.5), pressed: iconPressed, shape: player.iconShape)
