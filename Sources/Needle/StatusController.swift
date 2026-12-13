@@ -2,8 +2,9 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Owns the status item. There's no panel: the item itself grows into the scrubber (MenuBarStrip),
-/// and right-click opens a menu headed by the song, with connecting and a Settings submenu.
+/// Owns the status item. There's no panel: hovering opens the scrubber pill over the item, which
+/// widens behind it so the icons to its left move out of the way, and right-click opens a menu
+/// headed by the song, with connecting and a Settings submenu.
 @MainActor
 final class StatusController: NSObject {
     let player: Player
@@ -13,6 +14,8 @@ final class StatusController: NSObject {
     private let clock = CogClock()
     /// True while the right-click menu is up, so an update never relaunches under it.
     private var menuOpen = false
+    /// True while the pill is coming out or out: the item is as wide as the pill.
+    private var makingRoom = false
     private let item = NSStatusBar.system.statusItem(withLength: Ink.iconWidth)
     private var subscriptions: Set<AnyCancellable> = []
 
@@ -32,10 +35,7 @@ final class StatusController: NSObject {
             button.addSubview(strip)
         }
         item.length = strip.restingLength
-        strip.onLength = { [weak self] length in
-            guard let self, self.item.length != length else { return }
-            self.item.length = length
-        }
+        strip.onLength = { [weak self] _ in self?.updateLength() }
         strip.onHover = { [weak self] in self?.pill.open() }
         strip.onMenu = { [weak self] in self?.showMenu() }
 
@@ -43,12 +43,19 @@ final class StatusController: NSObject {
             guard let button = self?.item.button, let window = button.window else { return nil }
             return (window.convertToScreen(button.convert(button.bounds, to: nil)), button.effectiveAppearance)
         }
+        pill.restingWidth = { [weak self] in self?.strip.restingLength ?? Ink.iconWidth }
         pill.onOpenChanged = { [weak self] open in
             guard let self else { return }
             self.strip.pillShowing = open
             open ? self.player.beginWatching() : self.player.endWatching()
         }
-        pill.view.onReveal = { [weak self] reveal in self?.strip.pillReveal = reveal }
+        pill.onRoomChanged = { [weak self] room in
+            self?.makingRoom = room
+            self?.updateLength()
+        }
+        pill.view.drawUnder = { [weak self] icon, ink, fade in
+            self?.strip.drawTicker(beside: icon, ink: ink, fade: fade)
+        }
         pill.view.onMenu = { [weak self] in self?.showMenu() }
         updates.canInstallNow = { [weak self] in
             guard let self else { return true }
@@ -70,6 +77,13 @@ final class StatusController: NSObject {
         playerChanged()
     }
 
+    /// The item's width: the cog and ticker at rest, the pill's width while the pill is out, so the
+    /// menu bar slides the icons on the left out of its way (and back as it goes in).
+    private func updateLength() {
+        let length = makingRoom ? max(strip.restingLength, PillView.fullWidth) : strip.restingLength
+        if item.length != length { item.length = length }
+    }
+
     private func playerChanged() {
         let playing = player.isPlaying && player.status == .ready
         clock.setRunning(playing && player.spinIcon && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
@@ -79,8 +93,9 @@ final class StatusController: NSObject {
 
     // MARK: Right-click menu
 
+    /// If the pill is out it stays out under the menu (the menu hangs from it, the way a menu hangs
+    /// from its item), and closes as usual once the pointer is elsewhere.
     private func showMenu() {
-        pill.dismiss()
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -212,50 +227,69 @@ final class StatusController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in pill.open(pinnedFor: seconds) }
     }
 
-    /// `--selftest [file]`: checks where clicks land, opens the scrubber and checks the status item
-    /// stays put while it does, then quits.
+    /// `--menu-demo [seconds]`: opens the right-click menu for a while, for screenshots, then quits.
+    func menuDemo(seconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+            let close = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.item.menu?.cancelTracking() }
+            }
+            RunLoop.main.add(close, forMode: .common)
+            showMenu()
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// `--selftest [file]`: checks where clicks land, then opens the scrubber and samples the item
+    /// and the pill 30 times a second until it has closed again: the item should widen and shrink
+    /// back while the pill's right edge never moves. Then quits.
     func selfTest(output: String?) {
         var lines: [String] = []
         func report(_ line: String) {
             print(line)
             lines.append(line)
         }
-        func itemFrame() -> String {
-            item.button.flatMap { b in b.window.map { NSStringFromRect($0.convertToScreen(b.convert(b.bounds, to: nil))) } } ?? "none"
+        func itemRect() -> NSRect? {
+            item.button.flatMap { b in b.window.map { $0.convertToScreen(b.convert(b.bounds, to: nil)) } }
         }
-        func pillFrame() -> String { pill.frameOnScreen.map(NSStringFromRect) ?? "hidden" }
-        func reveal() -> String { String(format: "%.2f", pill.view.reveal) }
+        func describe(_ rect: NSRect?) -> String {
+            rect.map { String(format: "x %7.1f w %6.1f right %7.1f", $0.minX, $0.width, $0.maxX) } ?? "none"
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
-            report("item at rest: \(itemFrame())")
+            report("item at rest: \(describe(itemRect())) length \(item.length)")
             report("a click on the icon lands on: \(strip.iconHitDescription())")
             report("status: \(player.status) playing: \(player.isPlaying) spinning: \(clock.running)")
-            pill.open(pinnedFor: 1.4)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
-                report("opening: item \(itemFrame()) pill \(pillFrame()) reveal \(reveal())")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [self] in
-                    report("open: item \(itemFrame()) pill \(pillFrame()) reveal \(reveal())")
-                    if let track = player.track {
-                        report("track: \(track.title) — \(track.artist) | \(Ink.format(player.position(at: Date()))) / \(Ink.format(track.duration))")
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                        report("closed: item \(itemFrame()) pill \(pillFrame()) reveal \(reveal())")
+            if let track = player.track {
+                report("track: \(track.title) — \(track.artist) | \(Ink.format(player.position(at: Date()))) / \(Ink.format(track.duration))")
+            }
+            pill.open(pinnedFor: 1.2)
+            let start = Date()
+            let sampler = Timer(timeInterval: 1.0 / 30, repeats: true) { [self] timer in
+                MainActor.assumeIsolated {
+                    let t = Date().timeIntervalSince(start)
+                    report(String(format: "t %4.2f  item %@  pill %@  reveal %.2f  item draws %@", t,
+                                  describe(itemRect()), describe(pill.frameOnScreen), pill.view.reveal,
+                                  strip.pillShowing ? "nothing" : "itself"))
+                    if t > 3.4 {
+                        timer.invalidate()
                         if let output { try? (lines.joined(separator: "\n") + "\n").write(toFile: output, atomically: true, encoding: .utf8) }
                         NSApp.terminate(nil)
                     }
                 }
             }
+            RunLoop.main.add(sampler, forMode: .common)
         }
     }
 }
 
-/// The top of the right-click menu: the art in its cookie, the title and the artist.
+/// The top of the right-click menu: the album art as a rounded square, the title and the artist.
 struct MenuHeader: View {
     @ObservedObject var player: Player
 
     var body: some View {
+        let tile = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 11) {
             ZStack {
-                Rectangle().fill(Color(nsColor: player.palette.menuBarAccent(dark: false)).opacity(0.25))
+                Rectangle().fill(.quaternary)
                 if let artwork = player.artwork {
                     Image(nsImage: artwork).resizable().interpolation(.high).scaledToFill()
                 } else {
@@ -263,7 +297,8 @@ struct MenuHeader: View {
                 }
             }
             .frame(width: 44, height: 44)
-            .clipShape(Cookie())
+            .clipShape(tile)
+            .overlay(tile.strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.track?.title ?? "")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))

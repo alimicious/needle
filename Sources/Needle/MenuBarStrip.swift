@@ -4,9 +4,10 @@ import QuartzCore
 /// Needle's status item at rest: the cog (turning while music plays) and, if switched on, the ticker:
 /// the song and artist beside the cog, which scroll through once when a new song starts if they
 /// don't fit. Hovering it while a song plays opens the pill (PillView), which floats over the item in
-/// its own window, so the status item never changes size for the animation. On macOS 26 the menu
-/// bar slides a status item to its new place whenever its width changes, so resizing the item to
-/// make room made the icon jump about under the pointer.
+/// its own window. The item widens behind the pill so the icons to its left slide out of the way,
+/// but it draws nothing while the pill is out: on macOS 26 the menu bar slides a status item to its
+/// new place whenever its width changes, which would make anything drawn here jump. The pill draws
+/// the cog and the fading ticker instead, in a window that stays put.
 @MainActor
 final class MenuBarStrip: NSView {
     let player: Player
@@ -17,28 +18,27 @@ final class MenuBarStrip: NSView {
     var onHover: (() -> Void)?
     var onMenu: (() -> Void)?
 
-    /// While the pill is open it draws the cog itself, exactly on top of this one.
+    /// While the pill is open it draws the cog and the ticker itself, exactly where these were.
     var pillShowing = false {
         didSet {
             updateLink()
             canvas.needsDisplay = true
         }
     }
-    /// How far out the pill is; the ticker fades as it comes.
-    var pillReveal: CGFloat = 0 { didSet { canvas.needsDisplay = true } }
 
     private let canvas = Canvas()
     private var iconPressed = false
     private var link: CADisplayLink?
 
     // The ticker.
-    /// Between the ticker and the cog, and before the ticker (the cog has 3 pt of its own).
-    private let tickerGap: CGFloat = 4
+    /// Between the ticker and the cog, and before the ticker (the cog has 3 pt of its own), so the
+    /// song reads as part of the cog and sits a normal menu bar gap from the icon to its left.
+    private let tickerGap: CGFloat = 3
     private let leadingPad: CGFloat = 3
     /// The ticker's widest. Longer songs show their start, fading out by the cog, and scroll
     /// through once when they begin.
     private let tickerMaxWidth: CGFloat = 120
-    private let fadeWidth: CGFloat = 10
+    private let fadeWidth: CGFloat = 8
     /// Scrolling speed, in points a second.
     private let tickerSpeed = 30.0
     /// The song the ticker last started a pass for, and when.
@@ -164,13 +164,14 @@ final class MenuBarStrip: NSView {
         }
     }
 
-    /// The song in a slot left of the cog. Text running past an edge fades out there rather than
-    /// being cut off.
-    private func drawTicker(_ track: Track, ink: NSColor, fade pillFade: CGFloat) {
+    /// The song in a slot left of the cog at `icon`. Text running past an edge fades out there rather
+    /// than being cut off. The pill calls this too, to fade the ticker out from its own window.
+    func drawTicker(beside icon: NSRect, ink: NSColor, fade pillFade: CGFloat = 1) {
+        guard tickerShown, let track = player.track else { return }
         let state = tickerState(at: CACurrentMediaTime())
         let alpha = state.alpha * pillFade
         guard alpha > 0.01, let context = NSGraphicsContext.current?.cgContext else { return }
-        let slot = NSRect(x: iconRect.minX - tickerGap - slotWidth, y: 0, width: slotWidth, height: bounds.height)
+        let slot = NSRect(x: icon.minX - tickerGap - slotWidth, y: icon.minY, width: slotWidth, height: icon.height)
         let text = NSMutableAttributedString(string: track.title, attributes: [
             .font: Ink.titleFont, .foregroundColor: ink.withAlphaComponent(alpha),
         ])
@@ -187,9 +188,10 @@ final class MenuBarStrip: NSView {
                 context.clip(to: slot, mask: mask)
             }
         }
+        // Raised 1 pt from centred, which puts the baseline on the clock's and the other menu bar text.
         let font = Ink.titleFont
         let height = ceil(font.ascender - font.descender)
-        text.draw(with: NSRect(x: slot.minX - state.offset, y: slot.midY - height / 2 - 0.5,
+        text.draw(with: NSRect(x: slot.minX - state.offset, y: slot.midY - height / 2 + 1,
                                width: tickerTextWidth + 20, height: height),
                   options: [.usesLineFragmentOrigin])
         context.restoreGState()
@@ -271,11 +273,9 @@ final class MenuBarStrip: NSView {
     }
 
     private func drawContent() {
-        let ink = Ink.solid(effectiveAppearance)
-        if tickerShown, pillReveal < 1, let track = player.track {
-            drawTicker(track, ink: ink, fade: 1 - min(max(pillReveal * 2, 0), 1))
-        }
         guard !pillShowing else { return }
+        let ink = Ink.solid(effectiveAppearance)
+        drawTicker(beside: iconRect, ink: ink)
         // Dimmed until Needle can talk to Spotify.
         let connected = player.status == .ready || player.status == .idle
         Ink.drawCog(in: iconRect, angle: clock.angle(), playing: playingNow,

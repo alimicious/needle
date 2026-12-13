@@ -4,16 +4,34 @@ import QuartzCore
 /// The scrubber's window: a borderless panel lying over the menu bar, right edge on the status
 /// item's right edge. It never resizes during the animation (the pill grows inside it), and it
 /// ignores clicks while closing, so the item underneath can take a fresh hover straight away.
+///
+/// While it's out, the status item widens to the pill's width so the icons to its left slide out of
+/// the way. The menu bar animates that by moving the item's window about, so the panel keeps the
+/// right edge it opened at rather than following the item, and it stays up after closing until the
+/// item is back in place, so the item's own drawing takes over without a jump.
 @MainActor
 final class PillController {
     let view: PillView
     private let panel: NSPanel
     /// The status item's button frame on screen and the menu bar's appearance, read on every open.
     var anchor: (() -> (rect: NSRect, appearance: NSAppearance)?)?
+    /// The item's width at rest, to tell when it has finished shrinking back.
+    var restingWidth: (() -> CGFloat)?
     /// The pill window appeared (true) or went away (false).
     var onOpenChanged: ((Bool) -> Void)?
+    /// The pill started coming out (make room for it) or going back in (give the room back).
+    var onRoomChanged: ((Bool) -> Void)?
     private var hoverPoll: Timer?
     private var outsideSince: Date?
+    /// The right edge the panel sits on, fixed while the item resizes.
+    private var pinnedRight: CGFloat?
+    /// For re-pinning when the menu bar shuffles for another reason: a new right edge the item has
+    /// kept for a while.
+    private var driftRight: CGFloat?
+    private var driftSince = Date()
+    private var settlePoll: Timer?
+    /// Counts opens, so a handover scheduled for one that has since closed is dropped.
+    private var handoff = 0
 
     init(player: Player, clock: CogClock) {
         view = PillView(player: player, clock: clock)
@@ -28,7 +46,10 @@ final class PillController {
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.contentView = view
-        view.onClosing = { [weak self] in self?.panel.ignoresMouseEvents = true }
+        view.onClosing = { [weak self] in
+            self?.panel.ignoresMouseEvents = true
+            self?.onRoomChanged?(false)
+        }
         view.onClosed = { [weak self] in self?.closed() }
     }
 
@@ -38,34 +59,69 @@ final class PillController {
     /// `--demo` and the self-test).
     func open(pinnedFor seconds: TimeInterval? = nil) {
         guard let anchor = anchor?() else { return }
+        let appearing = !panel.isVisible
+        settlePoll?.invalidate()
+        settlePoll = nil
+        if appearing {
+            pinnedRight = anchor.rect.maxX
+            driftRight = nil
+        }
         panel.appearance = anchor.appearance
         view.appearance = anchor.appearance
-        place(at: anchor.rect)
+        place(height: anchor.rect.height, y: anchor.rect.minY)
         panel.ignoresMouseEvents = false
-        let appearing = !panel.isVisible
         view.expand(pinnedFor: seconds)
         if appearing {
+            view.redrawAll()
             panel.displayIfNeeded()
             panel.orderFrontRegardless()
-            onOpenChanged?(true)
+            // The item hands over (stops drawing, then widens) only once the panel is on screen
+            // showing the same cog and ticker, a few frames from now; straight away left a blank frame.
+            handoff += 1
+            let ticket = handoff
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.handoff == ticket, self.panel.isVisible else { return }
+                self.onOpenChanged?(true)
+                if self.view.expanded { self.onRoomChanged?(true) }
+            }
+        } else {
+            onRoomChanged?(true)
         }
         outsideSince = nil
         startHoverPoll()
     }
 
-    /// Closes it now, pinned or not (the right-click menu is opening, say).
-    func dismiss() {
-        view.collapse(force: true)
-    }
-
-    private func place(at rect: NSRect) {
-        let frame = NSRect(x: rect.maxX - PillView.fullWidth, y: rect.minY, width: PillView.fullWidth, height: rect.height)
+    private func place(height: CGFloat, y: CGFloat) {
+        guard let right = pinnedRight else { return }
+        let frame = NSRect(x: right - PillView.fullWidth, y: y, width: PillView.fullWidth, height: height)
         if panel.frame != frame { panel.setFrame(frame, display: panel.isVisible) }
     }
 
+    /// The pill is all the way in. The panel still shows the cog and the ticker until the item has
+    /// shrunk back under it (or half a second has gone by), then hands over to the item.
     private func closed() {
         hoverPoll?.invalidate()
         hoverPoll = nil
+        let deadline = Date().addingTimeInterval(0.5)
+        settlePoll?.invalidate()
+        settlePoll = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.itemSettled() || Date() > deadline { self.finishClosing() }
+            }
+        }
+        RunLoop.main.add(settlePoll!, forMode: .common)
+    }
+
+    private func itemSettled() -> Bool {
+        guard let rect = anchor?()?.rect, let right = pinnedRight, let width = restingWidth?() else { return true }
+        return abs(rect.maxX - right) < 0.5 && abs(rect.width - width) < 0.5
+    }
+
+    private func finishClosing() {
+        settlePoll?.invalidate()
+        settlePoll = nil
+        handoff += 1
         onOpenChanged?(false)
         panel.orderOut(nil)
     }
@@ -81,13 +137,32 @@ final class PillController {
 
     private func checkHover() {
         guard view.expanded else { return }
-        if let anchor = anchor?() { place(at: anchor.rect) }  // follow the item if the menu bar shuffles
+        followShuffles()
         if panel.frame.insetBy(dx: -3, dy: -4).contains(NSEvent.mouseLocation) {
             outsideSince = nil
         } else if let since = outsideSince {
             if Date().timeIntervalSince(since) > 0.4 { view.collapse() }
         } else {
             outsideSince = Date()
+        }
+    }
+
+    /// Follows the item when the menu bar shuffles for some other reason (an icon to the right came
+    /// or went), but only once its right edge has held still somewhere new for half a second, so the
+    /// slide that makes room never moves the pill.
+    private func followShuffles() {
+        guard let rect = anchor?()?.rect, let pinned = pinnedRight else { return }
+        if abs(rect.maxX - pinned) < 0.5 {
+            driftRight = nil
+        } else if let drift = driftRight, abs(rect.maxX - drift) < 0.5 {
+            if Date().timeIntervalSince(driftSince) > 0.5 {
+                pinnedRight = rect.maxX
+                driftRight = nil
+                place(height: rect.height, y: rect.minY)
+            }
+        } else {
+            driftRight = rect.maxX
+            driftSince = Date()
         }
     }
 
@@ -105,9 +180,10 @@ final class PillView: NSView {
     let clock: CogClock
     var onClosing: (() -> Void)?
     var onClosed: (() -> Void)?
-    /// How far out the pill is, every frame.
-    var onReveal: ((CGFloat) -> Void)?
     var onMenu: (() -> Void)?
+    /// Draws the status item's ticker beside the cog at the given rect, in the given ink and fade.
+    /// It's drawn under the glass and fades out as the pill comes over it.
+    var drawUnder: ((NSRect, NSColor, CGFloat) -> Void)?
 
     // Layout, in points, from the right edge.
     private static let edgePadding: CGFloat = 11
@@ -127,6 +203,9 @@ final class PillView: NSView {
     private let glass = NSGlassEffectView()
     private let container = NSGlassEffectContainerView()
     private let canvas = Canvas()
+    private let under = Canvas()
+    /// The ticker's fade when `under` last drew, so it only redraws while that changes.
+    private var underFade: CGFloat = -1
 
     private(set) var expanded = false
     private(set) var reveal: CGFloat = 0
@@ -149,6 +228,10 @@ final class PillView: NSView {
         self.player = player
         self.clock = clock
         super.init(frame: NSRect(x: 0, y: 0, width: Self.fullWidth, height: 24))
+        under.frame = bounds
+        under.autoresizingMask = [.width, .height]
+        under.draw = { [weak self] in self?.drawUnderContent() }
+        addSubview(under)
         container.contentView = glass
         addSubview(container)
         canvas.frame = bounds
@@ -260,7 +343,7 @@ final class PillView: NSView {
 
         layoutGlass()
         canvas.needsDisplay = true
-        onReveal?(max(reveal, 0))
+        if tickerFade != underFade { under.needsDisplay = true }
 
         if !expanded && reveal <= 0.001 {
             reveal = 0
@@ -431,6 +514,21 @@ final class PillView: NSView {
         clock.angle() - Double(max(reveal, 0)) * rollTurns * 2 * .pi
     }
 
+    /// Marks everything for drawing, before the panel goes on screen.
+    func redrawAll() {
+        canvas.needsDisplay = true
+        under.needsDisplay = true
+    }
+
+    /// The ticker is gone by the time the pill is halfway out.
+    private var tickerFade: CGFloat { 1 - min(max(reveal * 2, 0), 1) }
+
+    private func drawUnderContent() {
+        underFade = tickerFade
+        guard underFade > 0.01 else { return }
+        drawUnder?(iconRect, Ink.solid(effectiveAppearance), underFade)
+    }
+
     private func drawContent() {
         let now = Date()
         let ink = Ink.solid(effectiveAppearance)
@@ -530,5 +628,10 @@ final class PillView: NSView {
 
     func drawForRender() {
         drawContent()
+    }
+
+    /// For `--render`: the fading ticker, to draw before the stand-in glass.
+    func drawUnderForRender() {
+        drawUnderContent()
     }
 }

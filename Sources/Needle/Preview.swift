@@ -82,7 +82,6 @@ enum Preview {
         strip.frame = NSRect(x: 0, y: 0, width: Ink.iconWidth, height: rect.height)
         strip.settleForRender(tickerOffset: ticker)
         strip.pillShowing = reveal > 0
-        strip.pillReveal = reveal
         draw(at: NSPoint(x: right - strip.restingLength, y: rect.minY)) { strip.drawForRender() }
 
         guard reveal > 0 else { return }
@@ -90,7 +89,9 @@ enum Preview {
         pill.appearance = appearance
         pill.frame = NSRect(x: 0, y: 0, width: PillView.fullWidth, height: rect.height)
         pill.settle(reveal: reveal, scrubbing: scrub)
+        pill.drawUnder = { icon, ink, fade in strip.drawTicker(beside: icon, ink: ink, fade: fade) }
         let origin = NSPoint(x: right - PillView.fullWidth, y: rect.minY)
+        draw(at: origin) { pill.drawUnderForRender() }
         // Stand-in for the glass, which can't be drawn offscreen.
         let glass = pill.pillRect.offsetBy(dx: origin.x, dy: origin.y)
         NSColor.white.withAlphaComponent(dark ? 0.16 : 0.5).setFill()

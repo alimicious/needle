@@ -29,10 +29,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.selfTest(output: i + 1 < args.count ? args[i + 1] : nil)
         }
         // Checks GitHub for a newer release shortly after launch, then every few hours.
-        if !args.contains("--selftest") { controller.updates.start() }
+        if !args.contains("--selftest") && !args.contains("--menu-demo") { controller.updates.start() }
         // --demo [seconds]  hold the scrubber open, for screenshots
         if let i = args.firstIndex(of: "--demo") {
             controller.demo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 8 : 8)
+        }
+        // --menu-demo [seconds]  open the right-click menu on its own, for screenshots
+        if let i = args.firstIndex(of: "--menu-demo") {
+            controller.menuDemo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 4 : 4)
         }
     }
 }
