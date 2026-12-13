@@ -44,8 +44,21 @@ final class CogClock {
     private var glanceStart: CFTimeInterval = -10
     private var glanceSide: CGFloat = 1
     private var nextGlance: CFTimeInterval = .infinity
+    private var surpriseStart: CFTimeInterval = -10
 
-    private static let blinkLength = 0.17, secondBlink = 0.24, glanceLength = 1.1
+    private static let blinkLength = 0.17, secondBlink = 0.24, glanceLength = 1.1, surpriseLength = 1.3
+
+    /// A new song: a little hop, the eyes pop wide for a second, then settle with a blink, like a
+    /// double take.
+    func surprise(at now: CFTimeInterval = CACurrentMediaTime()) {
+        guard lively, frozenLook == nil else { return }
+        advance(to: now)
+        surpriseStart = now
+        blinkStart = now + Self.surpriseLength - 0.12
+        blinkTwice = false
+        nextBlink = blinkStart + .random(in: 3.5...9)
+        nextGlance = max(nextGlance, now + Self.surpriseLength + 2)
+    }
 
     private func schedule(from now: CFTimeInterval) {
         nextBlink = now + .random(in: 1.5...5)
@@ -72,7 +85,8 @@ final class CogClock {
         advance(to: time)
         var shut = Self.lid(time - blinkStart)
         if blinkTwice { shut = max(shut, Self.lid(time - blinkStart - Self.secondBlink)) }
-        return Look(shut: shut, glance: glanceSide * Self.aside(time - glanceStart))
+        let since = time - surpriseStart
+        return Look(shut: shut, glance: glanceSide * Self.aside(time - glanceStart), wide: Self.pop(since), lift: Self.hop(since))
     }
 
     /// Whether the eyes are moving now (draw every frame) and, if not, when they next will.
@@ -80,7 +94,7 @@ final class CogClock {
         guard lively, frozenLook == nil else { return false }
         advance(to: time)
         let blinkEnd = blinkStart + Self.blinkLength + (blinkTwice ? Self.secondBlink : 0)
-        return time < blinkEnd || time < glanceStart + Self.glanceLength
+        return time < blinkEnd || time < glanceStart + Self.glanceLength || time < surpriseStart + Self.surpriseLength
     }
 
     var nextEyeMovement: CFTimeInterval { min(nextBlink, nextGlance) }
@@ -110,16 +124,42 @@ final class CogClock {
         }
     }
 
+    /// The hop: up and down, then a little bounce.
+    private static func hop(_ t: Double) -> CGFloat {
+        switch t {
+        case ..<0: return 0
+        case ..<0.26: return CGFloat(1.6 * sin(.pi * t / 0.26))
+        case ..<0.38: return CGFloat(0.4 * sin(.pi * (t - 0.26) / 0.12))
+        default: return 0
+        }
+    }
+
+    /// Wide eyes: open fast with a little overshoot, hold, and relax.
+    private static func pop(_ t: Double) -> CGFloat {
+        switch t {
+        case ..<0: return 0
+        case ..<0.16:
+            let x = t / 0.16 - 1, c = 1.70158
+            return CGFloat(1 + (c + 1) * x * x * x + c * x * x)
+        case ..<0.95: return 1
+        case ..<surpriseLength: return 1 - ease((t - 0.95) / (surpriseLength - 0.95))
+        default: return 0
+        }
+    }
+
     private static func ease(_ x: Double) -> CGFloat {
         let x = min(max(x, 0), 1)
         return CGFloat(x * x * (3 - 2 * x))
     }
 }
 
-/// Where the eyes are: how shut (0 open, 1 shut) and how far they've glanced (-1 left, 1 right).
+/// Where the eyes are: how shut (0 open, 1 shut), how far they've glanced (-1 left, 1 right), how
+/// wide they are (0 as usual, 1 wide), and how far the whole icon has hopped up (points).
 struct Look: Equatable {
     var shut: CGFloat = 0
     var glance: CGFloat = 0
+    var wide: CGFloat = 0
+    var lift: CGFloat = 0
 }
 
 /// Sizes, fonts and drawing shared by the menu bar item and the pill.
@@ -156,21 +196,26 @@ enum Ink {
     /// with play or pause upright inside it.
     static func drawCog(in rect: NSRect, angle: Double, playing: Bool, ink: NSColor, pressed: Bool, shape: IconShape = .cog,
                         look: Look = Look()) {
-        let center = NSPoint(x: rect.midX, y: rect.midY)
         if pressed {
             ink.withAlphaComponent(0.16).setFill()
             let size = min(20, rect.width + 1)  // inside the item, which clips anything past its edges
-            NSBezierPath(ovalIn: NSRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)).fill()
+            NSBezierPath(ovalIn: NSRect(x: rect.midX - size / 2, y: rect.midY - size / 2, width: size, height: size)).fill()
         }
         ink.set()
+        let center = NSPoint(x: rect.midX, y: rect.midY + look.lift)
         let outline = shape.path(center: center, rotation: angle)
         outline.lineWidth = iconLineWidth
         outline.stroke()
         if playing {
             // The pause marks, which double as eyes: shutting squeezes them to a short line.
-            let height = 6.5 - 5.2 * look.shut, width = 2 + 0.6 * look.shut
-            let shift = 1.2 * look.glance
-            for dx in [-2.0, 2.0] {
+            let shift = 1.2 * look.glance, apart = 2 + 0.2 * look.wide
+            let openWidth = 2 + 0.5 * look.wide
+            // Wide eyes grow taller, as far as the shape leaves room (a star's points come in close).
+            let room = shape.innerRadius - 0.6 - openWidth / 2, reach = apart + abs(shift)
+            let tallest = room > reach ? 2 * (openWidth / 2 + (room * room - reach * reach).squareRoot()) : 6.5
+            let openHeight = 6.5 + min(1.7 * look.wide, max(tallest - 6.5, 0))
+            let height = openHeight - (openHeight - 1.3) * look.shut, width = openWidth + 0.6 * look.shut
+            for dx in [-apart, apart] {
                 let bar = NSRect(x: center.x + dx + shift - width / 2, y: center.y - height / 2, width: width, height: height)
                 NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: min(1, height / 2)).fill()
             }

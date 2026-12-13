@@ -113,6 +113,9 @@ final class MenuBarStrip: NSView {
 
     /// Redraws only while something moves: the cog at 30 frames a second, which is plenty for it,
     /// and the ticker at 60 while it scrolls, so the text glides.
+    /// The eyes just started moving on their own (a new song): keep frames coming.
+    func eyesChanged() { updateLink() }
+
     private func updateLink() {
         let now = CACurrentMediaTime()
         let scrolling = tickerState(at: now).moving

@@ -65,6 +65,7 @@ enum Preview {
         renderMenuHeader(to: "\(base)-menu.png", track: sunset)
         renderShapes(to: "\(base)-shapes.png")
         renderEyes(to: "\(base)-eyes.png")
+        renderSettings(to: "\(base)-settings.png", track: sunset)
 
         if let icon = AppIcon.render(pixels: 512) {
             try? icon.write(to: URL(fileURLWithPath: "\(base)-icon.png"))
@@ -132,12 +133,25 @@ enum Preview {
         print("wrote \(path)")
     }
 
+    /// The settings tiles on stand-in glass, light and dark.
+    @MainActor
+    private static func renderSettings(to path: String, track: Track) {
+        let player = Player(preview: .ready, track: track, playing: true, position: 83, artwork: art(.sunset), shape: .flower)
+        player.titleInMenuBar = true
+        let clock = CogClock()
+        clock.freeze(at: -0.35)
+        let model = SettingsModel(player: player, updates: Updates(), clock: clock)
+        GlassPreview.render(SettingsView(model: model, player: player), width: SettingsPanel.width, to: path)
+        print("wrote \(path)")
+    }
+
     /// The eyes through a blink and a glance, on two shapes, light and dark.
     @MainActor
     private static func renderEyes(to path: String) {
         let looks = [Look(), Look(shut: 0.35), Look(shut: 0.7), Look(shut: 1), Look(shut: 0.5),
-                     Look(glance: 0.5), Look(glance: 1), Look(glance: -1)]
-        let rows: [(IconShape, Bool)] = [(.cog, false), (.square, false), (.cog, true), (.square, true)]
+                     Look(glance: 0.5), Look(glance: 1), Look(glance: -1),
+                     Look(wide: 0.5), Look(wide: 1), Look(wide: 1.1, lift: 1.6), Look(shut: 0.6, wide: 0.4)]
+        let rows: [(IconShape, Bool)] = IconShape.allCases.map { ($0, false) } + [(.cog, true), (.square, true)]
         let cell: CGFloat = 30, scale = 6
         let size = NSSize(width: cell * CGFloat(looks.count), height: cell * CGFloat(rows.count))
         guard let rep = NSBitmapImageRep(

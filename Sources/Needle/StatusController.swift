@@ -15,6 +15,13 @@ final class StatusController: NSObject {
     let songCard: SongCard
     private let hotKeys = HotKeys()
     private let clock = CogClock()
+    /// The settings tiles, made the first time they're opened.
+    lazy var settings: SettingsPanel = {
+        let panel = SettingsPanel(model: SettingsModel(player: player, updates: updates, clock: clock))
+        panel.anchor = { [weak self] in self?.itemFrame() }
+        panel.model.onEyes = { [weak self] in self?.strip.eyesChanged() }
+        return panel
+    }()
     /// True while the right-click menu is up, so an update never relaunches under it.
     private var menuOpen = false
     /// True while the pill is coming out or out: the item is as wide as the pill.
@@ -69,19 +76,19 @@ final class StatusController: NSObject {
             self?.strip.drawTicker(beside: icon, ink: ink, fade: fade)
         }
         pill.view.onMenu = { [weak self] in self?.showMenu() }
-        songCard.anchor = { [weak self] in
-            guard let button = self?.item.button, let window = button.window else { return nil }
-            return window.convertToScreen(button.convert(button.bounds, to: nil))
-        }
+        songCard.anchor = { [weak self] in self?.itemFrame() }
         songCard.onClick = { [weak self] in self?.player.openApp() }
         player.onSongStarted = { [weak self] in
-            guard let self, self.player.announceSongs, !self.strip.pillShowing, !self.menuOpen else { return }
+            guard let self else { return }
+            self.clock.surprise()
+            self.strip.eyesChanged()
+            guard self.player.announceSongs, !self.strip.pillShowing, !self.menuOpen else { return }
             self.songCard.show()
         }
         hotKeys.onAction = { [weak self] action in self?.perform(action) }
         updates.canInstallNow = { [weak self] in
             guard let self else { return true }
-            return !self.strip.pillShowing && !self.menuOpen
+            return !self.strip.pillShowing && !self.menuOpen && !self.settings.isShowing
         }
 
         player.objectWillChange
@@ -149,8 +156,15 @@ final class StatusController: NSObject {
 
     /// If the pill is out it stays out under the menu (the menu hangs from it, the way a menu hangs
     /// from its item), and closes as usual once the pointer is elsewhere.
+    /// The status item's frame on screen.
+    private func itemFrame() -> NSRect? {
+        guard let button = item.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
     private func showMenu() {
         if !player.canControl { player.refresh() }  // in case the pointer never passed over the icon
+        settings.hide()
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -220,10 +234,7 @@ final class StatusController: NSObject {
         if case .ready(let version) = updates.state {
             add(to: menu, "Install Needle \(version) and Relaunch", #selector(installUpdate), symbol: "arrow.down.circle")
         }
-        let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
-        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        settings.submenu = settingsMenu()
-        menu.addItem(settings)
+        add(to: menu, "Settings…", #selector(openSettings), symbol: "gearshape")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Needle", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -232,103 +243,6 @@ final class StatusController: NSObject {
         item.button?.performClick(nil)  // returns once the menu closes
         menuOpen = false
         item.menu = nil
-    }
-
-    private func settingsMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        let apps = NSMenuItem(title: "Music App", action: nil, keyEquivalent: "")
-        apps.submenu = sourceMenu()
-        menu.addItem(apps)
-        menu.addItem(.separator())
-        toggle(in: menu, "Show Song in Menu Bar", #selector(toggleTitle), on: player.titleInMenuBar)
-        toggle(in: menu, "Show New Songs", #selector(toggleAnnounce), on: player.announceSongs)
-        toggle(in: menu, "Spin Icon While Playing", #selector(toggleSpin), on: player.spinIcon)
-        toggle(in: menu, "Blink Now and Then", #selector(toggleBlinks), on: player.blinks)
-        let shapes = NSMenuItem(title: "Icon Shape", action: nil, keyEquivalent: "")
-        shapes.submenu = shapeMenu()
-        menu.addItem(shapes)
-        toggle(in: menu, "Colour Line from Album Art", #selector(toggleColour), on: player.albumColour)
-        let keys = NSMenuItem(title: "Keyboard Shortcuts", action: nil, keyEquivalent: "")
-        keys.submenu = shortcutMenu()
-        menu.addItem(keys)
-        toggle(in: menu, "Launch at Login", #selector(toggleLaunchAtLogin), on: player.launchesAtLogin)
-        toggle(in: menu, "Update Automatically", #selector(toggleAutomaticUpdates), on: updates.automatic)
-        menu.addItem(.separator())
-
-        let app = player.source
-        let access: String
-        switch player.status {
-        case .needsPermission: access = "\(app.name) access: not connected"
-        case .denied: access = "\(app.name) access: turned off"
-        case .notRunning: access = app.isInstalled ? "\(app.name) access: \(app.appName) is closed" : "\(app.name) access: app not installed"
-        case .idle, .ready: access = "\(app.name) access: connected"
-        }
-        menu.addItem(withTitle: access, action: nil, keyEquivalent: "").isEnabled = false
-        if player.status == .needsPermission {
-            add(to: menu, "Connect to \(app.name)…", #selector(connect))
-        }
-        add(to: menu, "Open Automation Settings…", #selector(openAutomationSettings))
-        menu.addItem(.separator())
-        let version = Updater.currentVersion
-        let line: String
-        switch updates.state {
-        case .idle: line = "Needle \(version)"
-        case .upToDate: line = "Needle \(version) · up to date"
-        case .checking: line = "Needle \(version) · checking for updates…"
-        case .downloading(let next): line = "Downloading Needle \(next)…"
-        case .ready(let next): line = "Needle \(next) is ready to install"
-        case .installing: line = "Installing the update…"
-        case .failed: line = "Needle \(version) · the last update check failed"
-        }
-        menu.addItem(withTitle: line, action: nil, keyEquivalent: "").isEnabled = false
-        let busy: Bool
-        switch updates.state {
-        case .checking, .downloading, .installing: busy = true
-        default: busy = false
-        }
-        add(to: menu, "Check for Updates…", #selector(checkForUpdates), enabled: !busy)
-        return menu
-    }
-
-    /// Whichever is playing, or always one app.
-    private func sourceMenu() -> NSMenu {
-        let menu = NSMenu()
-        for choice in SourceChoice.allCases {
-            let entry = menu.addItem(withTitle: choice.title, action: #selector(pickSource(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = choice.rawValue
-            entry.state = choice == player.sourceChoice ? .on : .off
-            if choice == .automatic { menu.addItem(.separator()) }
-        }
-        return menu
-    }
-
-    /// The switch, then each shortcut with its keys (listed, not clickable).
-    private func shortcutMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        toggle(in: menu, "Use Keyboard Shortcuts", #selector(toggleShortcuts), on: player.shortcuts)
-        menu.addItem(.separator())
-        for action in HotKeys.Action.allCases {
-            let entry = menu.addItem(withTitle: action.title, action: nil, keyEquivalent: action.keyEquivalent)
-            entry.keyEquivalentModifierMask = HotKeys.modifierFlags
-            entry.isEnabled = false
-        }
-        return menu
-    }
-
-    /// One entry per shape, each with its outline, the current one ticked.
-    private func shapeMenu() -> NSMenu {
-        let menu = NSMenu()
-        for shape in IconShape.allCases {
-            let entry = menu.addItem(withTitle: shape.title, action: #selector(pickShape(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = shape.rawValue
-            entry.image = MenuIcon.shape(shape)
-            entry.state = shape == player.iconShape ? .on : .off
-        }
-        return menu
     }
 
     private func add(to menu: NSMenu, _ title: String, _ action: Selector, symbol: String? = nil, enabled: Bool = true) {
@@ -359,28 +273,38 @@ final class StatusController: NSObject {
     @objc private func toggleShuffle() { player.toggleShuffle() }
     @objc private func toggleRepeat() { player.toggleRepeat() }
     @objc private func copySong() { player.copySong() }
-    @objc private func toggleAnnounce() { player.announceSongs.toggle() }
-    @objc private func toggleShortcuts() { player.shortcuts.toggle() }
-    @objc private func pickSource(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let choice = SourceChoice(rawValue: raw) { player.sourceChoice = choice }
-    }
-    @objc private func toggleTitle() { player.titleInMenuBar.toggle() }
-    @objc private func toggleSpin() { player.spinIcon.toggle() }
-    @objc private func toggleBlinks() { player.blinks.toggle() }
-    @objc private func pickShape(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let shape = IconShape(rawValue: raw) { player.iconShape = shape }
-    }
-    @objc private func toggleColour() { player.albumColour.toggle() }
-    @objc private func toggleLaunchAtLogin() { player.toggleLaunchAtLogin() }
-    @objc private func toggleAutomaticUpdates() { updates.automatic.toggle() }
-    @objc private func checkForUpdates() { Task { await updates.check(userInitiated: true) } }
     @objc private func installUpdate() { updates.install() }
+    /// After the menu has closed, so the panel's first click isn't the menu's.
+    @objc private func openSettings() { DispatchQueue.main.async { [weak self] in self?.settings.show() } }
 
     // MARK: Debug
 
     /// `--demo [seconds]`: holds the scrubber open, for screenshots.
     func demo(seconds: TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in pill.open(pinnedFor: seconds) }
+    }
+
+    /// `--eyes-demo`: the new-song reaction twice, 4 s apart, without touching the music app. Then quits.
+    func eyesDemo() {
+        for delay in [2.0, 6.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
+                clock.surprise()
+                strip.eyesChanged()
+                print(String(format: "%.1f s  surprise (eyes %@)", delay, clock.lively ? "lively" : "still"))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { NSApp.terminate(nil) }
+    }
+
+    /// `--settings-demo [seconds]`: opens the settings panel, for screenshots, then quits.
+    func settingsDemo(seconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in
+            settings.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                print("settings: \(settings.frameOnScreen.map { NSStringFromRect($0) } ?? "not shown")  item: \(itemFrame().map { NSStringFromRect($0) } ?? "none")")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { NSApp.terminate(nil) }
+        }
     }
 
     /// `--card-demo [seconds]`: shows the new-song card, for screenshots, then quits.

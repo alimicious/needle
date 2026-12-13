@@ -71,6 +71,43 @@ enum IconShape: String, CaseIterable {
     }
     private static var inkWidths: [IconShape: CGFloat] = [:]
 
+    /// How far the outline's inside edge comes towards the centre at its nearest: the room the eyes have.
+    var innerRadius: CGFloat {
+        if let known = Self.innerRadii[self] { return known }
+        let flat = path(center: .zero, rotation: 0).flattened
+        var points = [NSPoint](repeating: .zero, count: 3)
+        var first: NSPoint?, previous: NSPoint?
+        var nearest = CGFloat.infinity
+        for index in 0..<flat.elementCount {
+            let point: NSPoint
+            switch flat.element(at: index, associatedPoints: &points) {
+            case .moveTo:
+                first = points[0]
+                previous = points[0]
+                continue
+            case .closePath:
+                guard let first else { continue }
+                point = first
+            default:
+                point = points[0]
+            }
+            if let previous { nearest = min(nearest, Self.distanceFromOrigin(previous, point)) }
+            previous = point
+        }
+        let radius = nearest - Ink.iconLineWidth / 2
+        Self.innerRadii[self] = radius
+        return radius
+    }
+    private static var innerRadii: [IconShape: CGFloat] = [:]
+
+    /// From the origin to the nearest point of the segment a–b.
+    private static func distanceFromOrigin(_ a: NSPoint, _ b: NSPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length = dx * dx + dy * dy
+        let t = length > 0 ? min(max(-(a.x * dx + a.y * dy) / length, 0), 1) : 0
+        return hypot(a.x + t * dx, a.y + t * dy)
+    }
+
     /// The icon's slot in the status item: just room for the outline (a hair of antialiasing aside).
     /// The icons either side hold their glyphs with no padding of their own, so any here showed as
     /// a wider gap after the icon. Even and whole, so the pill's 22 pt round end reaches a whole

@@ -30,7 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Checks GitHub for a newer release shortly after launch, then every few hours.
         if !args.contains("--selftest") && !args.contains("--menu-demo") && !args.contains("--card-demo") && !args.contains("--switch-test")
-            && !args.contains("--hover-test") && !args.contains("--stuck-test") { controller.updates.start() }
+            && !args.contains("--hover-test") && !args.contains("--stuck-test") && !args.contains("--eyes-demo")
+            && !args.contains("--settings-demo") { controller.updates.start() }
         // --demo [seconds]  hold the scrubber open, for screenshots
         if let i = args.firstIndex(of: "--demo") {
             controller.demo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 8 : 8)
@@ -39,11 +40,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--switch-test") { controller.switchTest() }
         // --hover-test  open the scrubber twice in quick succession and report any width change made while the item draws
         if args.contains("--hover-test") { controller.hoverTest() }
+        // --eyes-demo  the new-song reaction (wide eyes) twice, then quit
+        if args.contains("--eyes-demo") { controller.eyesDemo() }
         // --stuck-test  pretend the music app is closed while it runs, and check Needle finds it again
         if args.contains("--stuck-test") { controller.stuckTest() }
         // --card-demo [seconds]  show the new-song card, for screenshots
         if let i = args.firstIndex(of: "--card-demo") {
             controller.cardDemo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 4 : 4)
+        }
+        // --settings-demo [seconds]  open the settings panel, for screenshots
+        if let i = args.firstIndex(of: "--settings-demo") {
+            controller.settingsDemo(seconds: i + 1 < args.count ? Double(args[i + 1]) ?? 4 : 4)
         }
         // --menu-demo [seconds]  open the right-click menu on its own, for screenshots
         if let i = args.firstIndex(of: "--menu-demo") {
